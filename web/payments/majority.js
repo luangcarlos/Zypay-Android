@@ -12,12 +12,17 @@ export function majority(ballots,payer,accepts=release=>release===payer.release)
     unique.set(key,vote);
   }
   check(unique.size>0,'É necessário ao menos um voto externo. Reconecte a rede P2P.');
-  const rows=[...unique.values()];
-  const good=b=>b.commission===commissionAddress.toLowerCase() && (b.release===payer.release || accepts(b.release));
+  // A carteira da comissão decide o voto. Uma versão desconhecida com a carteira
+  // oficial se abstém: a versão é declarada pelo próprio votante e um aparelho
+  // desatualizado não pode derrubar a negociação dos outros.
+  const official=b=>b.commission===commissionAddress.toLowerCase();
+  const known=b=>b.release===payer.release || accepts(b.release);
+  const rows=[...unique.values()].filter(b=>!official(b) || known(b));
+  const good=b=>official(b) && known(b);
   const score=list=>list.reduce((n,b)=>n+(good(b)?1:-1),0);
   const nodes=rows.filter(b=>b.role==='node');
   const total=score(rows),tie=score(nodes);
-  check(payer.commission===commissionAddress && peer(payer.release) && (total>0 || total===0 && tie>=0),
+  check(payer.commission===commissionAddress && peer(payer.release) && rows.length>0 && (total>0 || total===0 && tie>=0),
     'A rede não confirmou a carteira da comissão e a versão do aplicativo.');
   return {external:rows.length,nodes:nodes.length,agree:rows.filter(good).length,
     decision:total?'maioria':tie?'nós':'pagador'};

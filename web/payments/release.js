@@ -55,9 +55,9 @@ let verification,started=0,pinned,history,rejected=false,interrupted=false;
 // Versões publicadas depois desta aba, assinadas e com esta versão no histórico.
 const newer=new Set();
 // Uma publicação nova não pode impedir a negociação com quem ainda usa a anterior.
-// Aceita a versão desta aba, as 3 últimas do histórico assinado e as sucessoras conferidas.
+// Aceita a versão desta aba, as 16 últimas do histórico assinado e as sucessoras conferidas.
 export function compatible(id) {
-  return peer(id) && !!pinned && (id===pinned || !!history?.slice(-3).includes(id) || newer.has(id));
+  return peer(id) && !!pinned && (id===pinned || !!history?.slice(-16).includes(id) || newer.has(id));
 }
 const dbName='Zypay2-Releases:'+base.pathname.toLowerCase();
 export function follows(anchor,id,parents) {
