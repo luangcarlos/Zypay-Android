@@ -39,6 +39,7 @@ private const val CAMERA=1
 private const val PICK=2
 private const val SAVE=3
 private const val UNLOCK=4
+private const val NOTIFY=5
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
@@ -53,6 +54,8 @@ class MainActivity : Activity() {
     private var shield: View?=null
     private val lockState=LockMachine()
     private val locked get()=lockState.locked
+    private var session=false
+    private var askedNotify=false
     private val adapter by lazy { NfcAdapter.getDefaultAdapter(this) }
     @Volatile private var tagJob: Pair<String,String>?=null
     private var saveId: String?=null
@@ -78,6 +81,8 @@ class MainActivity : Activity() {
         // Impede que serviços de preenchimento automático leiam senhas e chaves digitadas no WebView.
         web.importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         web.setBackgroundColor(Color.rgb(247,246,252))
+        // Mantém o renderizador com prioridade alta mesmo fora da tela, para a rede e os pagamentos seguirem.
+        web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT,false)
         if (android.os.Build.VERSION.SDK_INT>=35) {
             web.setOnApplyWindowInsetsListener { view,insets ->
                 val v=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout())
@@ -231,6 +236,7 @@ class MainActivity : Activity() {
                     reply(id,true)
                 }
                 "seal","open" -> keystore(id,op,JSONObject(data),true)
+                "session" -> {setSession(requireNotNull(Policy.session(data)));reply(id,true)}
                 "save" -> {
                     val size=requireNotNull(Policy.backupSize(data))
                     check(saveId==null && token.isEmpty())
@@ -299,6 +305,19 @@ class MainActivity : Activity() {
                 if(op=="seal") value.fill(0)
             }
         }
+    }
+    // Com sessão aberta, um serviço em primeiro plano mantém o processo vivo fora da tela.
+    private fun setSession(on:Boolean) {
+        if(on==session) return
+        session=on
+        if(!on) return KeepAliveService.stop(this)
+        KeepAliveService.exit={ runOnUiThread { if(!isDestroyed) finishAndRemoveTask() } }
+        if(android.os.Build.VERSION.SDK_INT>=33 && !askedNotify &&
+           checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
+            askedNotify=true
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),NOTIFY)
+        }
+        KeepAliveService.start(this)
     }
     private fun closeSave(){runCatching{output?.close()};output=null;token=""}
     private fun stopNfc() {
@@ -390,6 +409,8 @@ class MainActivity : Activity() {
         picker?.onReceiveValue(null)
         channel?.close();channel=null
         guard.cancel()
+        if(session) KeepAliveService.stop(this)
+        KeepAliveService.exit=null
         io.execute {closeSave()};io.shutdown()
         vault.shutdown()
         if(::web.isInitialized) web.destroy()

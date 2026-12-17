@@ -12,6 +12,8 @@ object Policy {
     // Tempo em segundo plano antes de exigir nova autenticação do aparelho.
     const val LOCK_GRACE_MS = 30_000L
     const val MAX_MESSAGE = 46_000
+    // A trava de CPU expira sozinha; o serviço em primeiro plano continua depois disso.
+    const val WAKE_LIMIT_MS = 4 * 60 * 60 * 1000L
     const val MAX_SEALED_INPUT = 8_192
     const val MAX_AAD = 256
     const val SEALED_VERSION: Byte = 1
@@ -78,8 +80,11 @@ object Policy {
 
     // Ações que iniciam algo (arquivo, NFC, outro aplicativo) exigem a tela desbloqueada. Continuações de uma
     // gravação já autorizada, cancelamentos e o Keystore (que pede a própria autenticação) seguem permitidos.
-    private val whileLocked = setOf("capabilities", "cancelNfc", "chunk", "finish", "cancel", "seal", "open")
+    private val whileLocked = setOf("capabilities", "cancelNfc", "chunk", "finish", "cancel", "seal", "open", "session")
     fun needsUnlocked(action: String) = action !in whileLocked
+
+    // "on" quando há sessão aberta na PWA, "off" ao sair. Qualquer outro valor é recusado.
+    fun session(data: String): Boolean? = when (data) { "on" -> true; "off" -> false; else -> null }
 
     fun lockDue(backgroundAt: Long, now: Long, grace: Long = LOCK_GRACE_MS) =
         backgroundAt > 0 && (now < backgroundAt || now - backgroundAt >= grace)

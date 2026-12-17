@@ -22,7 +22,7 @@ const fakeNative=`(() => {
     const {port1,port2}=new MessageChannel();
     const store=new Map();
     port2.onmessage=({data})=>{
-      const m=JSON.parse(data);seen.push(m.action);
+      const m=JSON.parse(data);seen.push(m.action==='session'?'session:'+m.data:m.action);
       if(!/^[0-9a-f-]{36}$/.test(m.id))return;
       const reply=(ok,value=true)=>port2.postMessage(JSON.stringify({id:m.id,ok,value}));
       if(state.locked&&!['capabilities','cancelNfc','chunk','finish','cancel','seal','open'].includes(m.action))return reply(false,'locked');
@@ -33,6 +33,7 @@ const fakeNative=`(() => {
           return reply(true,btoa(String.fromCharCode(1,...new Uint8Array(12),...new Uint8Array(16),store.size)));}
         case 'open':{const {value,aad}=JSON.parse(m.data);const n=atob(value).charCodeAt(29);
           const entry=[...store.values()][n-1];if(!entry||entry[1]!==aad)return reply(false);return reply(true,entry[0]);}
+        case 'session':return reply(m.data==='on'||m.data==='off');
         case 'external':return reply(m.data===${JSON.stringify(ORIGIN+'/API.md')});
         default:return reply(false);
       }
@@ -121,5 +122,34 @@ await scenario('segunda porta nativa é ignorada',{},async page=>{
   await page.waitForTimeout(100);
   assert.equal(await page.evaluate(()=>window.ZypayAndroid.deviceKey.available()),false);
 });
+await scenario('sessão aberta antes da porta é enviada ao conectar e encerrada no logout',{},async page=>{
+  // O cenário conecta a porta depois de main.js; aqui a sessão começa só depois, então testamos os dois sentidos.
+  await page.evaluate(()=>window.ZypayAndroid.navigation('Início',()=>''));
+  await page.evaluate(()=>window.ZypayAndroid.navigation('Mercado',()=>''));
+  await page.evaluate(()=>window.ZypayAndroid.navigation(null));
+  await page.waitForTimeout(100);
+  assert.deepEqual((await page.evaluate(()=>window.__native)).filter(a=>a.startsWith('session')),['session:on','session:off']);
+});
+{
+  // Sessão já aberta quando a porta nativa chega: o estado é reenviado na conexão.
+  const page=await browser.newPage();
+  await page.addInitScript(fakeNative);
+  await page.route(ORIGIN+'/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/mobile.html')return route.fulfill({contentType:'text/html',body:html});
+    if(path==='/android.js')return route.fulfill({contentType:'application/javascript',body:bundle});
+    if(path==='/main.js')return route.fulfill({contentType:'application/javascript',body:"window.ZypayAndroid.navigation('Início',()=>'');window.__main=true;"});
+    return route.fulfill({status:403,body:''});
+  });
+  await page.goto(ORIGIN+'/mobile.html');
+  await page.waitForFunction(()=>window.__main===true);
+  await page.evaluate(()=>window.__connect({}));
+  await page.waitForTimeout(150);
+  try {
+    assert.deepEqual((await page.evaluate(()=>window.__native)).filter(a=>a.startsWith('session')),['session:on']);
+    console.log('OK sessão aberta antes da porta nativa');
+  } catch(e){failures++;console.error('FALHOU sessão antes da porta',e);}
+  await page.close();
+}
 await browser.close();
 if(failures) {console.error(failures,'cenário(s) falharam');process.exit(1);}

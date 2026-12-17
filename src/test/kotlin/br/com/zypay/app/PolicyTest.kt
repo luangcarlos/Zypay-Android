@@ -119,4 +119,13 @@ class PolicyTest {
         assertEquals("text/plain", Policy.mime("licenses/react.txt"))
         assertEquals("application/octet-stream", Policy.mime("x.bin"))
     }
+
+    @Test fun sessionFlag() {
+        assertEquals(true, Policy.session("on"))
+        assertEquals(false, Policy.session("off"))
+        assertNull(Policy.session(""))
+        assertNull(Policy.session("ON"))
+        assertFalse("encerrar a sessão funciona bloqueado", Policy.needsUnlocked("session"))
+        assertTrue(Policy.WAKE_LIMIT_MS in 1L..(6 * 60 * 60 * 1000L))
+    }
 }

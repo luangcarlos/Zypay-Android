@@ -25,8 +25,13 @@ function Navigation({page,ico}) {
   </nav>,document.body);
 }
 const root=createRoot(document.getElementById('android-root'));
+// A PWA chama navigation(página) com a sessão aberta e navigation(null) ao sair: o nativo mantém
+// o serviço em primeiro plano só enquanto houver sessão.
+let session=false;
+const syncSession=()=>{if (port) request('session',session?'on':'off').catch(()=>{});};
 function navigation(page,ico) {
   flushSync(()=>root.render(<><Shell/><Navigation page={page} ico={ico}/></>));
+  if (!!page!==session) {session=!!page;syncSession();}
 }
 navigation(null);
 
@@ -66,6 +71,7 @@ window.addEventListener('message',e=>{
     else task.fail(Object.assign(Error(failures[m.value]||'Operação cancelada ou indisponível.'),
       {code:typeof m.value==='string'?m.value:'failed'}));
   };
+  if (session) syncSession();
   request('capabilities').then(caps=>{
     keystore=caps?.keystore===true;
     if (caps?.nfc!==true) return;
