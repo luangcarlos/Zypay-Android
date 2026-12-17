@@ -58,11 +58,11 @@ function processing() {
     text:t=>{q('.zy-text').textContent=t;},
     title:t=>{q('.zy-title').textContent=t;},
     // Senha de transações, só para quem a cadastrou. Resolve null ao cancelar.
-    secret() {
+    secret(title='Confirmar transferência',text='Informe sua senha de transações.',action='Transferir') {
       return new Promise(resolve=>{
         const form=q('.zy-ask'), input=q('#zySecond');
-        q('.zy-spin').style.display='none';q('.zy-title').textContent='Confirmar transferência';
-        q('.zy-text').textContent='Informe sua senha de transações.';
+        q('.zy-spin').style.display='none';q('.zy-title').textContent=title;
+        q('.zy-text').textContent=text;form.querySelector('button.primary').textContent=action;
         form.style.display='';input.value='';input.focus();
         const done=value=>{form.style.display='none';q('.zy-spin').style.display='';
           q('.zy-title').textContent='Processando transferência';resolve(value);};
@@ -594,14 +594,18 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     const all=engine?.mesh.offers().filter(o=>o.side===side).sort((a,b)=>a.price-b.price || a.id.localeCompare(b.id)) || [];
     const {page,items:other}=pageOf(all,offerPage[side],offerSize);
     offerPage[side]=page;
-    const own=engine?.state.offers.filter(o=>!o.closed && o.expires>Date.now()) || [];
+    // A aba mostra só a própria oferta do mesmo tipo (aba Venda: a sua oferta de venda)
+    // e, na lista, as ofertas dos outros nós do tipo oposto, que são a contraparte.
+    const own=engine?.state.offers.filter(o=>!o.closed && o.expires>Date.now() && o.side!==side) || [];
     const offer = (o,mine)=>`<div class="market-order compact-order"><div class="compact-person">
       <b>${mine?'Minha oferta de '+o.side.toLowerCase():'Nó '+o.node.slice(0,12)}</b><small>${usdc(o.qty)}</small></div>
       <div class="compact-price"><strong>${price(o.price)}</strong><small>${brl(Number(BigInt(o.qty)*BigInt(o.price)/10000000000n))}</small></div>
       ${mine?btn('marketCancel|'+o.id,'Cancelar','market-outline'):btn(o.side==='Venda'?'receivePage|PIX':'selectMethod|PIX',o.side==='Venda'?'Receber PIX':'Pagar PIX','market-outline')}</div>`;
     const limit=engine?'<p>Seu limite atual por negociação é '+brl(pixLimit(engine.state,engine.me,engine.stats.get(engine.me)))+
       '</p>':'';
-    return limit+own.map(o=>offer(o,true)).join('')+(other.length ? other.map(o=>offer(o,false)).join(''):'<p>Sem ofertas disponíveis.</p>')+
+    const mine=own.length ? '<h4 class="market-subhead">Sua oferta</h4>'+own.map(o=>offer(o,true)).join('')+
+      '<h4 class="market-subhead">Ofertas de '+side.toLowerCase()+' da rede</h4>' : '';
+    return limit+mine+(other.length ? other.map(o=>offer(o,false)).join(''):'<p>Sem ofertas disponíveis.</p>')+
       pagination(page,all.length,offerSize,'offerGo');
   }
   function marketReview(side) {
@@ -610,8 +614,20 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       const n=units(qty),p=units(unit);
       const confirmed=await ask('Publicar oferta de '+side.toLowerCase()+'?',
         usdc(n)+' a '+price(p)+' por USDC. A oferta atende uma operação em até 15 minutos.','Publicar');
-      if (confirmed) await e.createOffer(side,n,p);
-      return confirmed;
+      if (!confirmed) return false;
+      // Com senha de transações, ela é pedida uma vez aqui: as entregas da mediação ficam automáticas.
+      let second;
+      if (access.account?.protected) {
+        const box=processing();
+        second=await box.secret('Autorizar mediação automática',
+          'Informe sua senha de transações. Enquanto esta aba estiver aberta, as negociações desta oferta serão entregues sem aprovação manual.','Publicar');
+        if (second===null) return false;
+        box.text('Publicando oferta…');
+        try { await e.createOffer(side,n,p,second); } finally { second=''; box.remove?.(); document.getElementById('zyProcessing')?.remove(); }
+        return true;
+      }
+      await e.createOffer(side,n,p);
+      return true;
     },ok=>{if(ok){$('marketQty').form.reset();$('marketTotal').textContent=brl(0);toast('Oferta publicada.');}
       if ($('payError')) $('payError').textContent='';});
   }

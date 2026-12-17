@@ -14,6 +14,7 @@ body.signed main{display:block;max-width:760px;min-height:0;padding:16px 16px 11
 /* Compact market rows: shared by buy, sell and own offers. */
 .market-order.compact-order{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) auto;align-items:center;gap:8px;padding:10px 0;min-height:64px}
 .market-order.compact-order:last-child{padding-bottom:0}
+.market-subhead{margin:12px 0 2px;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 .compact-person,.compact-price{display:flex;flex-direction:column;gap:4px;min-width:0;line-height:1.35}
 .compact-price{text-align:right;align-items:flex-end}
 .compact-person b,.compact-price strong{font-size:14px;font-weight:600;overflow-wrap:anywhere}
