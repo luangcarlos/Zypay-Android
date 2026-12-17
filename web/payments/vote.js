@@ -7,7 +7,7 @@ import { signed,verify } from './journal.js';
 import { address,check,commissionAddress,peer,digest,uuid } from './rules.js';
 import { majority } from './majority.js';
 import { selectWitnesses } from './witnesses.js';
-import { localRelease,rememberRelease,compatible } from './release.js';
+import { localRelease,rememberRelease,compatible,learn } from './release.js';
 
 const protocol='zy-vote-1', net=window.ZypayP2P;
 const pending=new Map(), last=new Map();
@@ -80,6 +80,8 @@ export async function collect(id,client,provider,tag='',engine) {
 export async function certify(id,client,provider,kind,a,b,tag='') {
   const release=await localRelease(),challenge=await challengeFor(id,client,provider,tag);
   // Versões vizinhas no histórico assinado continuam negociando entre si após uma publicação.
+  // Uma aba aberta antes da publicação aprende a versão nova da outra parte no servidor.
+  for (const side of [a,b]) if (peer(side?.release) && side.release!==release) await learn(side.release);
   for (const side of [a,b]) check(side?.commission===commissionAddress && (side.release===release || compatible(side.release)) &&
     Array.isArray(side.votes) && side.votes.length<=3 && typeof side.server==='string' && side.server.length<=512,
     'A versão ou a carteira da comissão diverge entre os participantes.');
