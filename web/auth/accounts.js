@@ -1,5 +1,5 @@
 // Identidades locais por instalação. Nenhuma credencial é enviada ao bootstrap.
-import { createWallet, reencryptWallet, revealKey, WalletError, withSecret,signGrant,verifyGrant } from './wallet.js';
+import { createWallet, reencryptWallet, revealKey, WalletError, withSecret,signGrant,verifyGrant,sessionKey } from './wallet.js';
 import { bindWallet } from '../payments/installation.js';
 import { elevated } from '../payments/risk.js';
 import { localRelease } from '../payments/release.js';
@@ -103,6 +103,21 @@ async function credentials(password) {
 }
 
 const walletKdf = password => salt => derive(password, salt);
+// Carteira destravada na sessão: assinar sem digitar a senha a cada transferência.
+// Vale só nesta aba, para a mesma revisão da conta e o mesmo endereço.
+const sessions = new Map();
+async function unlock(entry, password) {
+  if (!entry.wallet) return sessions.delete(entry.id);
+  try {
+    sessions.set(entry.id, {revision:entry.revision, address:entry.wallet.address,
+      key:await sessionKey(entry, walletKdf(password))});
+  } catch { sessions.delete(entry.id); }
+}
+export function forgetSession(id) { if (id) sessions.delete(id); else sessions.clear(); }
+export function hasSession(current) {
+  const s=current && sessions.get(current.id);
+  return !!s && s.revision===current.revision && s.address===current.address;
+}
 
 function result(request) {
   return new Promise((resolve, reject) => {
@@ -230,8 +245,9 @@ export function login(username, password) {
     const binding=entry.wallet && await withSecret(entry,walletKdf(password),bindWallet);
     if (entry.sms?.twoFactor) {
       const complete=await challenge(db,entry,'login',entry.sms.phone,'entrar na conta');
-      return {finish:code=>complete(code,async(_,next)=>profile(next,binding))};
+      return {finish:code=>complete(code,async(_,next)=>{await unlock(next,password);return profile(next,binding);})};
     }
+    await unlock(entry,password);
     return profile(entry,binding);
   });
 }
@@ -287,6 +303,19 @@ export async function checkedGrants(owner,entries) {
 }
 export function authorizeWallet(current, password, sign,second,agreement) {
   return exclusive(async db => {
+    // Sem senha digitada: usar a carteira destravada no login desta aba.
+    // Valores elevados continuam exigindo a senha de transações.
+    if (!password && hasSession(current)) {
+      await verifyClient();
+      const entry = await result(db.transaction('accounts').objectStore('accounts').get(current.id));
+      if (!entry || entry.revision!==current.revision || entry.wallet?.address!==current.address) {
+        forgetSession(current.id);
+        throw new AccountError('Entre novamente na conta.');
+      }
+      // Com senha de transações cadastrada, ela é pedida em toda transferência sem a senha da conta.
+      if (entry.transaction || elevated(agreement)) await secondFactor(db,entry,second);
+      return withSecret(entry, sessions.get(current.id).key, sign);
+    }
     const entry = await reauthenticate(db, current, password);
     if (elevated(agreement)) await secondFactor(db,entry,second);
     return withSecret(entry, walletKdf(password), sign);
@@ -337,6 +366,8 @@ export function updateAccount(current, password, changes, stillActive) {
     if (!stillActive()) throw new AccountError('A sessão terminou. Entre novamente.');
     entry.revision = crypto.randomUUID();
     await write(db, 'accounts', store => store.put(entry));
+    // A revisão mudou: destravar de novo com a senha vigente.
+    await unlock(entry, changes.password!==undefined && changes.transaction===undefined ? changes.password : password);
     return profile(entry,binding);
   });
 }

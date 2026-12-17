@@ -35,6 +35,8 @@ export async function quorum(urls,method,...params) {
   if (variable.has(method)) {
     const sorted=values.filter(x=>typeof x==='string' && /^0x[0-9a-f]{1,64}$/i.test(x))
       .map(BigInt).sort((a,b)=>a<b?-1:a>b?1:0);
+    if (sorted.length<2) console.warn('Zypay RPC sem concordância',method,responses.map((r,i)=>new URL(urls[i]).host+': '+
+      (r.status==='fulfilled'?String(r.value).slice(0,40):String(r.reason?.message||r.reason).slice(0,80))));
     check(sorted.length>=2,unavailable);
     // Para duas respostas, usar a altura menor e o teto de gás maior.
     if (method!=='eth_blockNumber') check(sorted[1]<=sorted[0]*2n+1n ||
@@ -48,6 +50,26 @@ export async function quorum(urls,method,...params) {
     if (seen.has(key)) return result;
     seen.add(key);
   }
+  // Leitura de saldo em 'latest': um provedor um bloco atrás devolve outro valor.
+  // Repetir no bloco mais alto que todos os que responderam já têm.
+  if (method==='eth_call' && params.at(-1)==='latest' && values.length>=2) {
+    const heights=(await Promise.allSettled(urls.map(url=>call(url,'eth_blockNumber',[]))))
+      .filter(r=>r.status==='fulfilled' && /^0x[0-9a-f]{1,16}$/i.test(r.value)).map(r=>BigInt(r.value));
+    if (heights.length>=2) {
+      const common='0x'+heights.reduce((a,b)=>a<b?a:b).toString(16);
+      const again=(await Promise.allSettled(urls.map(url=>call(url,method,[...params.slice(0,-1),common]))))
+        .filter(r=>r.status==='fulfilled').map(r=>r.value);
+      const keys=new Set();
+      for (const result of again) {
+        const key=JSON.stringify(result);
+        if (keys.has(key)) return result;
+        keys.add(key);
+      }
+    }
+  }
+  // Diagnóstico no console: qual consulta ficou sem concordância e o que cada provedor fez.
+  console.warn('Zypay RPC sem concordância',method,responses.map((r,i)=>new URL(urls[i]).host+': '+
+    (r.status==='fulfilled'?JSON.stringify(r.value)?.slice(0,80):String(r.reason?.message||r.reason).slice(0,80))));
   throw Error(unavailable);
 }
 // Diagnóstico para o painel P2P: cada servidor, a rede, o bloco atual e o tempo de resposta.

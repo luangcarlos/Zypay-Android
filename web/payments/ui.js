@@ -7,6 +7,7 @@ import { policy } from './reputation.js';
 import { elevated,pixLimit } from './risk.js';
 import { suspiciousVotes } from './witnesses.js';
 import qrcode from './vendor/qrcode-generator/qrcode.js';
+import { hasSession } from '../auth/accounts.js';
 
 const $ = id=>document.getElementById(id);
 const esc = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -18,6 +19,73 @@ const kindName = o => o.kind==='zypay' ? 'Zypay' : o.kind==='payPix' ? 'Pagament
 const transferTab = 'navigate|Transferências';
 const payerWarning = 'A troca depende do mediador. O envio de USDC é irreversível e a rede não consegue obrigar o mediador a pagar o PIX.';
 const errorBox = '<div id="payError" role="alert" class="error"></div>';
+const pause = ms => new Promise(done=>setTimeout(done,ms));
+// Falhas passageiras antes da assinatura: a transferência tenta de novo sozinha.
+const passing = [/concordância de dois servidores/,/dois servidores disponíveis/,/consulta à rede Celo falhou/,
+  /Mantenha os dois aplicativos/,/outro dispositivo não respondeu/,/outra parte não confirmou/,/cotação mudou/,
+  /custo da rede mudou/,/Votação divergente/,/votação divergiu/,/ao menos um voto externo/,/Failed to fetch|NetworkError|tempo/i];
+// Janela de processamento: círculo girando até concluir ou falhar.
+function processing() {
+  let box=document.getElementById('zyProcessing');
+  if (!box) {
+    box=document.createElement('div');
+    box.id='zyProcessing';
+    box.setAttribute('role','dialog');
+    box.setAttribute('aria-modal','true');
+    box.style.cssText='position:fixed;inset:0;z-index:9998;display:grid;place-items:center;background:rgba(10,4,30,.55);padding:16px';
+    box.innerHTML=`<style>@keyframes zySpin{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){#zyProcessing .zy-spin{animation-duration:3s!important}}</style>
+      <div style="width:min(360px,100%);background:var(--card,#fff);color:var(--text,#1a1033);border-radius:16px;padding:28px 22px;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.3)">
+        <div class="zy-spin" style="width:56px;height:56px;margin:0 auto 16px;border-radius:50%;border:5px solid rgba(79,14,198,.2);border-top-color:#4f0ec6;animation:zySpin .9s linear infinite"></div>
+        <div class="zy-icon" style="display:none;font-size:44px;line-height:1;margin-bottom:12px"></div>
+        <h3 class="zy-title" style="margin:0 0 8px">Processando transferência</h3>
+        <p class="zy-text" role="status" style="margin:0 0 4px;overflow-wrap:anywhere"></p>
+        <form class="zy-ask" style="display:none;text-align:left;margin-top:8px"><label for="zySecond">Senha de transações</label>
+          <input id="zySecond" type="password" autocomplete="off" style="width:100%">
+          <button class="primary" style="margin-top:12px;width:100%">Transferir</button>
+          <button type="button" class="secondary zy-cancel" style="margin-top:8px;width:100%">Cancelar</button></form>
+        <details class="zy-logs" style="display:none;text-align:left;margin-top:14px"><summary>Ver logs do erro</summary>
+          <textarea readonly rows="8" style="width:100%;margin-top:8px;font:12px/1.4 ui-monospace,monospace"></textarea>
+          <button type="button" class="secondary zy-copy" style="margin-top:8px;width:100%">Copiar logs</button></details>
+        <button type="button" class="primary zy-close" style="display:none;margin-top:16px;width:100%">Fechar</button>
+      </div>`;
+    document.body.append(box);
+  }
+  const q=c=>box.querySelector(c);
+  q('.zy-spin').style.display='';q('.zy-icon').style.display='none';q('.zy-close').style.display='none';
+  q('.zy-ask').style.display='none';q('.zy-logs').style.display='none';
+  q('.zy-title').textContent='Processando transferência';q('.zy-text').textContent='Preparando…';
+  return {
+    text:t=>{q('.zy-text').textContent=t;},
+    // Senha de transações, só para quem a cadastrou. Resolve null ao cancelar.
+    secret() {
+      return new Promise(resolve=>{
+        const form=q('.zy-ask'), input=q('#zySecond');
+        q('.zy-spin').style.display='none';q('.zy-title').textContent='Confirmar transferência';
+        q('.zy-text').textContent='Informe sua senha de transações.';
+        form.style.display='';input.value='';input.focus();
+        const done=value=>{form.style.display='none';q('.zy-spin').style.display='';
+          q('.zy-title').textContent='Processando transferência';resolve(value);};
+        form.onsubmit=ev=>{ev.preventDefault();const v=input.value;input.value='';done(v);};
+        q('.zy-cancel').onclick=()=>{input.value='';box.remove();resolve(null);};
+      });
+    },
+    finish(ok,message,done,logs) {
+      if (!ok && logs) {
+        const area=q('.zy-logs textarea');area.value=logs;q('.zy-logs').style.display='';
+        q('.zy-copy').onclick=async()=>{
+          try {await navigator.clipboard.writeText(area.value);q('.zy-copy').textContent='Copiado';}
+          catch {area.select();q('.zy-copy').textContent='Selecione e copie o texto acima';}
+        };
+      }
+      q('.zy-spin').style.display='none';
+      const icon=q('.zy-icon');icon.style.display='';icon.textContent=ok?'✓':'!';icon.style.color=ok?'#16734b':'#b91c1c';
+      q('.zy-title').textContent=ok?'Concluído':'Não foi possível concluir';
+      q('.zy-text').textContent=message;
+      const close=q('.zy-close');close.style.display='';close.focus();
+      close.onclick=()=>{box.remove();done?.();};
+    }
+  };
+}
 
 function codeBox(value, label) {
   const qr = qrcode(0,'M');
@@ -233,6 +301,69 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field}
       return e.swap('payPix',cents,code,repeat);
     },o=>{if(o){show(o);prepare();}});
   }
+  // Um clique: cotação, votação, assinatura com a carteira destravada no login e
+  // acompanhamento até a conclusão. Só antes da assinatura é seguro repetir sozinho.
+  function automatic(o) {
+    return !!o && o.kind==='zypay' && o.sender && !o.api && !o.hashes && !o.txs && !o.done && !o.failed && pending(o) &&
+      engine?.apiPermit?.id!==o.id && hasSession(access.account);
+  }
+  let transferring=false;
+  async function autoTransfer() {
+    const o=current, e=engine;
+    if (!o || !e || transferring) return;
+    transferring=true;
+    const box=processing();
+    // Registro para o botão "Ver logs do erro": etapas, tentativas e avisos dos servidores.
+    // Sem senha, chave ou dado bancário.
+    const logs=[], started=Date.now();
+    const log=t=>logs.push('+'+((Date.now()-started)/1000).toFixed(1)+'s '+t);
+    const warn=console.warn;
+    console.warn=(...args)=>{try{log(args.map(a=>typeof a==='string'?a:JSON.stringify(a)).join(' '));}catch{} warn.apply(console,args);};
+    const report=()=>{
+      const st=window.ZypayP2P?.getState?.()||{};
+      return ['Zypay · '+new Date(started).toISOString(),'Ordem '+o.id+' · '+o.kind+' · '+status(o),
+        'Erro da ordem: '+(o.error||'-'),'Hashes: '+(o.hashes||[]).join(', '),
+        'Rede: '+(st.status||'-')+' · nós '+(st.onlinePeers?.length??'-')+' · WebRTC '+(st.connected?.length??'-')+' · bootstrap '+(st.host||'-'),
+        'Navegador: '+navigator.userAgent,'',...logs].join('\n');
+    };
+    let second;
+    try {
+      if (access.account?.protected) {
+        second=await box.secret();
+        if (second===null) return;
+      }
+      for (let attempt=1;!o.txs && !o.hashes;attempt++) {
+        try {
+          box.text(attempt===1?'Conferindo saldo, taxas e testemunhas…':'Tentando novamente ('+attempt+' de 6)…');
+          await e.run(async()=>{
+            const q=await e.review(o);
+            box.text('Assinando e enviando…');
+            await e.pay(o,q,null,second,false,null,()=>true);
+          });
+        } catch (err) {
+          log('tentativa '+attempt+': '+(err?.message||err));
+          if (o.txs || o.hashes) break;
+          if (attempt>=6 || !passing.some(r=>r.test(err?.message||''))) throw err;
+          await pause(Math.min(2000*attempt,8000));
+        }
+      }
+      // Daqui em diante a rede confirma cada etapa; o motor segue sozinho a cada 10 s.
+      const limit=Date.now()+30*60000;
+      while (!o.done && !o.failed && Date.now()<limit && e===engine) {
+        const line=status(o)+(o.error?' · '+o.error:'');
+        if (logs.at(-1)?.endsWith(line)!==true) log(line);
+        box.text(line);
+        await pause(1500);
+        if (!o.done && !o.failed) await e.run(()=>e.advance(o)).catch(()=>{});
+      }
+      if (o.done) box.finish(true,'Transferência concluída.',()=>show(o));
+      else if (o.failed) box.finish(false,o.error||'A transferência falhou.',()=>show(o),report());
+      else box.finish(false,'A rede ainda está confirmando. Acompanhe em Transferências; o envio continua sozinho.',()=>show(o),report());
+    } catch (err) {
+      log('erro final: '+(err?.message||err));
+      box.finish(false,err?.message||'Falha na transferência.',()=>show(o),report());
+    } finally { second=''; console.warn=warn; transferring=false; }
+  }
   function prepare() {
     const o=current;
     queueMicrotask(()=>execute(e=>e.review(o),q=>show(o,q)));
@@ -307,8 +438,9 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field}
           ${q && o.api?'<label><input id="apiConsent" type="checkbox" style="width:auto;height:auto"> Aguardar a API confirmar esta ordem até '+when(q.until)+'</label>':''}
           <button class="primary">${payout?'Autorizar pagamento PIX':o.needsSigner?'Retomar assinatura':q&&o.api?'Autorizar envio':'Assinar e enviar USDC'}</button></form>`;
       }
+      if (automatic(o)) html+=btn('autoTransfer','Transferir');
       if (engine.apiPermit?.id!==o.id && o.sender && !o.hashes && pending(o) && (o.kind!=='receivePix'||o.credit))
-        html+=btn('prepareOrder',q?'Atualizar cotação':'Conferir valor e taxas',q?'secondary':'primary');
+        html+=btn('prepareOrder',q?'Atualizar cotação':'Conferir valor e taxas',q||automatic(o)?'secondary':'primary');
       html+=btn('refreshOrder','Consultar andamento','secondary');
     }
     if (canStop(o)) html+=btn('stopAfterTest','Encerrar após o teste','secondary');
@@ -395,7 +527,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field}
     actions:{
       cancelApi:()=>{engine.cancelApi();show(current);},
       enableNfc:()=>nfc(false),writeNfc:()=>nfc(true),
-      prepareOrder:prepare,showOrder:id=>show(engine?.order(id)),
+      prepareOrder:prepare,autoTransfer,showOrder:id=>show(engine?.order(id)),
       cancelQueuedPix:()=>{
         const o=current;
         execute(e=>{
