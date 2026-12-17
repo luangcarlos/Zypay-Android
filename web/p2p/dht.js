@@ -140,3 +140,22 @@ export async function lookup(target, seeds, query, { k = K, alpha = ALPHA, paths
   await Promise.all(groups.filter(g => g.length).map(walk));
   return { closest: closest(target, found.values(), k), rounds: firstFound || rounds, foundBy, paths: groups.filter(g => g.length).length };
 }
+
+// Bootstraps responsáveis por um ID: os R endereços cujo SHA-256 fica mais perto do ID (XOR).
+// Todos os nós que conhecem o mesmo conjunto de bootstraps chegam à mesma resposta.
+export const RESPONSIBLE = 3;
+const urlHashes = new Map();
+async function urlHash(url) {
+  if (!urlHashes.has(url)) {
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url)));
+    if (urlHashes.size > 512) urlHashes.clear();
+    urlHashes.set(url, [...bytes].map(b => b.toString(16).padStart(2, '0')).join(''));
+  }
+  return urlHashes.get(url);
+}
+export async function responsible(id, urls, r = RESPONSIBLE) {
+  if (!valid(id)) return [];
+  const t = big(id), list = [];
+  for (const url of new Set(urls)) list.push([big(await urlHash(url)) ^ t, url]);
+  return list.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).slice(0, r).map(([, url]) => url);
+}

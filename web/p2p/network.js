@@ -3,6 +3,7 @@ import { endpoint, trustedEndpoint, Bootstrap } from './bootstrap.js';
 import { Quality } from './quality.js';
 import { advertise, verifyCard, encryptSignal, decryptSignal, strongWork, strongIdentityWork } from './protocol.js';
 import { MAX_LINKS, MIN_LINKS, targets } from './topology.js';
+import { responsible } from './dht.js';
 import { Link } from './rtc.js';
 import { Messages } from './messages.js';
 import { Sessions } from './sessions.js';
@@ -76,6 +77,7 @@ export class Network {
       this.tryCandidate(now);
       this.attestNext(now);
       if (!(this.nextAnchor > now)) this.updateAnchors(now);
+      if (this.bootstrap.state === 'online') this.publishIndex(now).catch(() => {});
       for (const [key,row] of this.earlyIce) if (row.until<=now || row.until>now+15000) this.earlyIce.delete(key);
       for (const [id, until] of this.retry) if (until < now) this.retry.delete(id);
       for (const link of this.links.values()) {
@@ -391,19 +393,60 @@ export class Network {
     this.broadcast({ type: 'directory', cards: [], boots: [url] }, source);
   }
 
-  // Consulta pontual de uma contraparte, sem baixar o diretório de outro grupo.
+  // Bootstraps conhecidos e já aceitos para consultas: os do usuário e os divulgados verificados.
+  knownBoots() {
+    const b = this.bootstrap;
+    return [...new Set([b.url, ...this.boots, ...this.federated.keys()])].filter(Boolean);
+  }
+
+  // Busca de uma contraparte por ID (fase 2): o próprio bootstrap e os 3 responsáveis pela faixa
+  // do ID, em paralelo. Só vale um anúncio assinado pelo próprio nó e servido pelo bootstrap que
+  // ele declara. Um bootstrap responsável só indica o endereço; um que minta ou omita é coberto
+  // pelos outros dois.
   async locate(id) {
     const b=this.bootstrap;
     if (this.closed || b.state!=='online' || !this.card || !/^[a-f0-9]{64}$/.test(id) || id===this.id) return;
     if (this.lookup?.id===id && this.lookup.session===b.session) return this.lookup.pending;
-    const session=b.session;
-    const pending=b.request(b.url,'directory',{find:id},b.controller.signal).then(async ({found})=>{
-      if (this.closed || session!==b.session || found?.id!==id || found.via!==b.url) return;
-      await this.learn([found]);
-      return this.cards.get(id);
-    }).finally(()=>{ if (this.lookup?.pending===pending) this.lookup=null; });
+    const session=b.session, signal=b.controller.signal;
+    const ask = async url => {
+      const { found, home } = await b.request(url, 'directory', { find: id }, signal);
+      if (this.closed || session !== b.session) return null;
+      if (found?.id === id && found.via === url) {
+        await this.learn([found], undefined, true);
+        return this.cards.get(id)?.via === url ? this.cards.get(id) : null;
+      }
+      return typeof home === 'string' && endpoint(home) === home ? home : null;
+    };
+    const pending=(async()=>{
+      const targets=[b.url, ...(await responsible(id, this.knownBoots()))];
+      const answers=await Promise.allSettled([...new Set(targets)].map(ask));
+      const values=answers.map(a=>a.status==='fulfilled'?a.value:null);
+      const card=values.find(v=>v && typeof v==='object');
+      if (card) return card;
+      // O índice apontou o bootstrap do nó: só consultá-lo se ele já for conhecido e aceito.
+      const known=new Set(this.knownBoots());
+      for (const home of new Set(values.filter(v=>typeof v==='string'))) {
+        if (!known.has(home) && !b.federation(home)) { this.rememberBoot(home, this.serverSource); continue; }
+        const found=await ask(home).catch(()=>null);
+        if (found && typeof found==='object') return found;
+      }
+    })().finally(()=>{ if (this.lookup?.pending===pending) this.lookup=null; });
     this.lookup={id,session,pending};
     return pending;
+  }
+
+  // Publica no índice dos bootstraps responsáveis pela própria faixa em qual bootstrap este nó está.
+  // Uma vez a cada 10 minutos (e ao trocar de bootstrap), cerca de 0,3 requisição por minuto.
+  async publishIndex(now = Date.now()) {
+    const b = this.bootstrap;
+    if (this.closed || b.state !== 'online' || !this.card || this.card.via !== b.url) return;
+    if (this.published?.via === b.url && this.published.until > now) return;
+    this.published = { via: b.url, until: now + 600000 };
+    const signal = b.controller.signal;
+    for (const url of await responsible(this.id, this.knownBoots())) {
+      if (url === b.url) continue;
+      b.request(url, 'publish', {}, signal).catch(() => {});
+    }
   }
 
   async contact(via) {
