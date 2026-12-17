@@ -166,6 +166,25 @@ export const connect = () => {
 };
 export const sendTest = () => command('send');
 export const clearLogs = () => command('clear');
+export const testCelo = async () => {
+  const out = byId('celoResult'), button = byId('celoTest');
+  if (!out || button?.disabled) return;
+  button.disabled = true;
+  out.textContent = 'Consultando os servidores da Celo…';
+  try {
+    const { diagnose } = await import('../payments/rpc.js');
+    const rows = await diagnose();
+    const ok = rows.filter(r => r.ok);
+    const blocks = ok.map(r => r.block);
+    out.textContent = rows.map(r => new URL(r.url).hostname + ': ' + (r.ok ? 'OK, bloco ' + r.block + ', ' + r.ms + ' ms' :
+      r.chain ? 'rede errada (' + r.chain + ')' : 'ERRO, ' + r.error)).join('\n') + '\n\n' +
+      (ok.length >= 2 ? 'Pagamentos podem ser conferidos (' + ok.length + ' de 3 servidores).' +
+        (Math.max(...blocks) - Math.min(...blocks) > 5 ? ' Os servidores estão em alturas diferentes; aguarde alguns segundos.' : '') :
+        'Menos de 2 servidores responderam. Pagamentos ficam bloqueados nesta rede. Troque entre Wi-Fi e dados móveis ou desative VPN, bloqueador e DNS privado.');
+  } catch (err) {
+    out.textContent = 'Não foi possível testar: ' + (err?.message || err);
+  } finally { button.disabled = false; }
+};
 export const copyLogs = async () => {
   const status = byId('p2pCopyStatus');
   try {

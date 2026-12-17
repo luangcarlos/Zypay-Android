@@ -50,6 +50,19 @@ export async function quorum(urls,method,...params) {
   }
   throw Error(unavailable);
 }
+// Diagnóstico para o painel P2P: cada servidor, a rede, o bloco atual e o tempo de resposta.
+// Só lê dados públicos da Celo; não envia carteira nem transação.
+export async function diagnose() {
+  return Promise.all(endpoints.map(async url=>{
+    const start=performance.now();
+    try {
+      const [chain,block]=await Promise.all([call(url,'eth_chainId',[]),call(url,'eth_blockNumber',[])]);
+      return {url,ok:chain==='0xa4ec',chain,block:Number(BigInt(block)),ms:Math.round(performance.now()-start)};
+    } catch (err) {
+      return {url,ok:false,error:err?.name==='TimeoutError'?'tempo esgotado (8,5 s)':err?.message||'falha',ms:Math.round(performance.now()-start)};
+    }
+  }));
+}
 export async function mainnet() {
   const results=await Promise.allSettled(endpoints.map(url=>call(url,'eth_chainId',[])));
   const urls=endpoints.filter((_,i)=>results[i].value==='0xa4ec');
