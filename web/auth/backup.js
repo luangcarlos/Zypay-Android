@@ -7,8 +7,13 @@ import { endpoint } from '../p2p/bootstrap.js';
 import { exportIdentity,importIdentity,verifyCard } from '../p2p/protocol.js';
 import { journal,lockKey,validateBlock,validateReport } from '../payments/journal.js';
 import { address,uuid,peer,check,digest } from '../payments/rules.js';
-import { trustedRoutes } from '../p2p/trust.js';
+import { trustedRoutes,trustedGrants,restoreGrants } from '../p2p/trust.js';
+import { cachedCases,cacheReport } from '../payments/cases.js';
 
+// Chaves do armazenamento 'local' da rede que fazem parte do backup. identity e
+// outboxKey ficam de fora: a identidade vai em network.identity e a chave da fila
+// local não é exportável (mensagens ainda não entregues ficam no aparelho antigo).
+const localKeys=['logs','preferred','recent','manual','quality','verified','ages','anchors','federated'];
 const prefix=new TextEncoder().encode('ZYPAY-BACKUP-2\n'),maximum=64*1024*1024;
 const rnd=n=>crypto.getRandomValues(new Uint8Array(n));
 const request=r=>new Promise((ok,fail)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);});
@@ -29,13 +34,15 @@ async function directory() {
   const db=await request(indexedDB.open(networkName));
   try {
     const tx=db.transaction(['local','nodes','bootstraps','receipts']);
-    const values=await Promise.all(['logs','preferred','recent','manual','quality','verified'].map(async key=>
+    const values=await Promise.all(localKeys.map(async key=>
       [key,await request(tx.objectStore('local').get(key))]).concat([
       request(tx.objectStore('nodes').getAll()),request(tx.objectStore('bootstraps').getAllKeys()),
+      request(tx.objectStore('bootstraps').getAll()),
       request(tx.objectStore('receipts').getAllKeys()),request(tx.objectStore('receipts').getAll())]));
-    const [nodes,boots,keys,receipts]=values.splice(6);
+    const [nodes,boots,rows,keys,receipts]=values.splice(localKeys.length);
+    // boots continua sendo a lista de endereços para que versões anteriores leiam o arquivo.
     return {identity:await exportIdentity(identity),local:Object.fromEntries(values),nodes,boots,
-      receipts:keys.map((key,i)=>[key,receipts[i]])};
+      bootRows:boots.map((url,i)=>[url,rows[i]]),receipts:keys.map((key,i)=>[key,receipts[i]])};
   } finally {db.close();}
 }
 export async function createBackup(owner,engine,{password,confirmation,login,second,theme}) {
@@ -47,10 +54,11 @@ export async function createBackup(owner,engine,{password,confirmation,login,sec
   const key=await backupMaterial(password,salt);
   const snapshot=await engine.run(async()=>{
     await engine.guard();
-    const [network,services,grants]=await Promise.all([directory(),accessStore(owner.id,state=>state),trustedRoutes(owner.id)]);
+    const [network,services,grants,trust,cases]=await Promise.all([directory(),accessStore(owner.id,state=>state),
+      trustedRoutes(owner.id),trustedGrants(owner.id),cachedCases().catch(()=>[])]);
     check(network.identity.id===engine.me && engine.unlocked());
     const home=owner.address?await homeStore(owner,s=>s):null;
-    return {account,services,grants,network,theme,home,created:Date.now(),journal:structuredClone(engine.state)};
+    return {account,services,grants,trust,cases,network,theme,home,created:Date.now(),journal:structuredClone(engine.state)};
   });
   const plain=serialize(snapshot);
   try {
@@ -76,6 +84,13 @@ async function validate(data) {
   check(n.local.logs.every(l=>typeof l==='string') && (!n.local.quality || n.local.quality.every(Array.isArray)));
   if (retired(n.local.preferred)) delete n.local.preferred;
   check(!n.local.preferred || endpoint(n.local.preferred));
+  // Campos acrescentados depois da versão base: opcionais, para aceitar backups antigos.
+  const pairs=v=>v==null || Array.isArray(v) && v.every(r=>Array.isArray(r) && r.length===2 && typeof r[0]==='string');
+  check(pairs(n.bootRows) && pairs(n.local.ages) && pairs(n.local.federated) && pairs(data.trust));
+  check(!n.local.anchors || n.local.anchors.every(id=>peer(id)));
+  check(!n.local.manual || Array.isArray(n.local.manual) && n.local.manual.every(url=>typeof url==='string'));
+  check(!n.local.verified || Array.isArray(n.local.verified) && n.local.verified.every(url=>typeof url==='string'));
+  check(!data.cases || Array.isArray(data.cases) && data.cases.length<=4096);
   for (const node of n.nodes) check(await verifyCard(node));
   check(!(s.woovi?.phase==='connected' && s.asaas?.phase==='connected'));
   if (account.sms) check(s.textbee?.phase==='connected' && account.sms.gateway===
@@ -91,22 +106,43 @@ async function validate(data) {
   }
   for (const {block} of j.blocks) await validateBlock(block);
   for (const report of j.reports) await validateReport(report);
-  for (const offer of j.offers) offer.closed=true;
+  // As ofertas voltam como estavam: as abertas e ainda dentro do prazo seguem publicadas.
+  for (const o of j.offers) check(uuid(o.id) && ['Compra','Venda'].includes(o.side) && Number.isSafeInteger(o.qty) &&
+    o.qty>0 && Number.isSafeInteger(o.price) && o.price>0 && Number.isSafeInteger(o.expires) && (!o.closed || o.closed===true));
   if (s.api) s.api.enabled=false;
   return n.identity.signing?importIdentity(n.identity):null;
+}
+const urls=list=>Array.isArray(list)?list.filter(url=>typeof url==='string' && endpoint(url)):[];
+function bootRow(value) {
+  const row={discovered:Number.isSafeInteger(value?.discovered)?value.discovered:Date.now()};
+  if (value?.federated===true) row.federated=true;
+  return row;
 }
 async function restoreNetwork(n,identity,replace) {
   const db=await request(indexedDB.open(networkName));
   try {
     const tx=db.transaction(['local','nodes','bootstraps','receipts'],'readwrite',{durability:'strict'});
     const local=tx.objectStore('local');
+    const rows=new Map(Array.isArray(n.bootRows)?n.bootRows:[]);
     for (const card of n.nodes) tx.objectStore('nodes').put(card,card.id);
-    for (const url of n.boots) if (endpoint(url)) tx.objectStore('bootstraps').put({discovered:Date.now()},url);
+    for (const url of n.boots) if (endpoint(url)) tx.objectStore('bootstraps').put(bootRow(rows.get(url)),url);
     if (replace) {
       if (identity) local.put(identity,'identity');
-      for (const k of ['logs','preferred','recent','manual','quality','verified'])
+      for (const k of localKeys)
         if (n.local[k]!=null) local.put(n.local[k],k);
       if (identity) for (const [k,r] of n.receipts) tx.objectStore('receipts').put(r,k);
+    } else {
+      // Instalação com outras contas: soma os bootstraps adicionados e verificados sem
+      // trocar o preferido nem o ID desta instalação.
+      const read=key=>request(local.get(key));
+      const [manual,verified,federated]=await Promise.all(['manual','verified','federated'].map(read));
+      const merge=(saved,extra)=>[...new Set([...urls(saved),...urls(extra)])];
+      if (urls(n.local.manual).length) local.put(merge(manual,n.local.manual),'manual');
+      if (urls(n.local.verified).length) local.put(merge(verified,n.local.verified),'verified');
+      const known=new Map(Array.isArray(federated)?federated:[]);
+      for (const row of Array.isArray(n.local.federated)?n.local.federated:[])
+        if (endpoint(row[0]) && !known.has(row[0])) known.set(row[0],row[1]);
+      if (known.size) local.put([...known],'federated');
     }
     await committed(tx);
   } finally {db.close();}
@@ -155,9 +191,13 @@ export async function restoreBackup(file,password,login,active=()=>true) {
           s.visible=home.visible===true;
           for(const k of ['amount','price']) if(Number.isSafeInteger(home[k]) && home[k]>=0) s[k]=home[k];
         },true).catch(()=>{});
+        // Autorizações de bootstrap confiável: a assinatura é da carteira da conta e é
+        // conferida de novo contra a conta recém-restaurada antes de gravar.
+        const trusted=snapshot.trust?.length?await restoreGrants(id,snapshot.trust).catch(()=>0):0;
+        for (const report of Array.isArray(snapshot.cases)?snapshot.cases:[]) await cacheReport(report).catch(()=>{});
         try {localStorage.setItem('zypay-theme',theme);} catch {}
         return {username:account.username,originalNode:network.identity.id,restoredNode:!!(empty&&identity),
-          grants,theme};
+          grants,trusted,pendingTrust:!snapshot.trust && grants?.length>0,theme};
       } finally {db.close();}
     });
   }));

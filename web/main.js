@@ -505,7 +505,7 @@ async function backupImport() {
       ()=>form.isConnected && access.account===owner);
     theme=data.theme;
     access.logout();
-    $('error').textContent='Backup importado. Entre em '+data.username+'. '+(data.restoredNode?'ID P2P restaurado.':'Foi mantido o ID P2P desta instalação.')+' Confira as integrações e reautorize o Asaas e a API antes de usar.';
+    $('error').textContent='Backup importado. Entre em '+data.username+'. '+(data.restoredNode?'ID P2P restaurado.':'Foi mantido o ID P2P desta instalação.')+(data.trusted?' Bootstraps confiáveis restaurados.':data.pendingTrust?' Este backup é de uma versão anterior: marque de novo os bootstraps confiáveis.':'')+' Confira as integrações e reative a API antes de usar.';
     $('user').value=data.username;
     apply();
   } catch(err) {
