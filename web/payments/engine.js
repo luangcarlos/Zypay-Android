@@ -27,7 +27,7 @@ export const lateWindow = 24*3600000;
 // Intervalo crescente das cobranças ao mediador: 30 s, 1, 2, 4, 8, 16 min, depois a cada 30 min.
 export const backoff = n => Math.min(30000*2**Math.max(0,n-1),1800000);
 // Um PIX já pago ao mediador continua pendente até a entrega do USDC ou a denúncia.
-const old = o => o.expires <= now() && !o.txs && !o.hashes && !o.credit && !o.pixPaid;
+export const old = o => o.expires <= now() && !o.txs && !o.hashes && !o.credit && !o.pixPaid;
 export const canStop=o=>['payPix','zypay'].includes(o.kind) && o.sender && o.txs && (o.plan || o.txs.length===3) && !o.probeAck &&
   !o.txs[1]?.attempts && !o.txs[1]?.sent;
 export const pending = o => !o.done && !o.failed && (!old(o) || o.kind === 'receivePix' && o.ref);

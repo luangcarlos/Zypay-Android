@@ -1,4 +1,4 @@
-import { startEngine, pending, status, canStop } from './engine.js';
+import { startEngine, pending, status, canStop, old } from './engine.js';
 import {listenApi} from '../api/service.js';
 import { brl, usdc, units, invoiceCode, pixCode, commissionAddress, check, fee, liquidityShortage, pageOf } from './rules.js';
 import { balance } from './celo.js';
@@ -186,17 +186,24 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     else if (s?.network) html+='<p>Novas negociações bloqueadas pela taxa de denúncias na rede.</p>';
     return html;
   }
-  function pendingHtml() {
+  // live: só ordens dentro do prazo (tela Notificações). As de prazo encerrado seguem
+  // vigiadas pelo motor (PIX atrasado ainda é liquidado), mas viram notificação apagável.
+  function pendingHtml(live=false) {
     if (!engine) return `<p role="status">${esc(reason || 'Abrindo pagamentos. Se houver outra aba desta conta, use-a ou feche-a.')}</p>`;
-    const list = engine.state.orders.filter(pending);
+    const list = engine.state.orders.filter(o=>pending(o) && !(live && old(o)));
     return list.length ? `<section class="panel"><h3>Em andamento</h3>${list.map(o=>
       btn('showOrder|'+o.id,kindName(o)+' · '+esc(status(o))+(o.api?' · API':''),'secondary')).join('')}</section>`:'';
+  }
+  function expiredNotes() {
+    if (!engine) return [];
+    return engine.state.orders.filter(o=>pending(o) && old(o)).map(o=>
+      [kindName(o),when(o.expires)+' · '+status(o),'',!o.sender,'expired',o]);
   }
   function update() {
     const wallet=document.querySelector('.wallet');
     wallet?.onpricechange?.();
     if (wallet && engine && !currentPrice(engine)) exchange(engine).then(()=>wallet.onpricechange?.(),()=>{});
-    if ($('pendingOrders')) $('pendingOrders').innerHTML = pendingHtml();
+    if ($('pendingOrders')) $('pendingOrders').innerHTML = pendingHtml($('pendingOrders').dataset.live==='1');
     if ($('orderStatus') && current) {
       if ($('orderError')) $('orderError').textContent=current.error||'';
       const reputation=$('orderReputation');
@@ -635,7 +642,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     },ok=>{if(ok){$('marketQty').form.reset();$('marketTotal').textContent=brl(0);toast('Oferta publicada.');}
       if ($('payError')) $('payError').textContent='';});
   }
-  return {start,end,leave,review,receivePage,receive,pendingHtml,offersHtml,offerGo,pixAvailability,marketReview,
+  return {start,end,leave,review,receivePage,receive,pendingHtml,expiredNotes,offersHtml,offerGo,pixAvailability,marketReview,
     engine:()=>engine,
     balance:async()=>balance(access.account.address),
     valuation(amount,lastPrice) {
