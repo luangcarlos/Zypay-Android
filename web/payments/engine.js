@@ -11,7 +11,7 @@ import { migrateReports, reputation } from './reputation.js';
 import { collect, certify, checkCertificate } from './vote.js';
 import { present, verifyInstallation } from './installation.js';
 import { liquid, owed, pendingCost, shortage, counterpart } from './liquidity.js';
-import { address, check, candidates, convert, digest, fee, valid, uuid, pixCode, parseInvoice, invoiceCode,commissionAddress } from './rules.js';
+import { address, check, candidates, convert, digest, fee, valid, uuid, pixCode, parseInvoice, invoiceCode,commissionAddress, capacity, liquidityShortage } from './rules.js';
 
 const life = 900000;
 const expiry = () => Date.now()+life;
@@ -277,6 +277,15 @@ export class Engine {
     check(!paid || !parsed.unique,'Esta cobrança PIX já foi paga.');
     return paid;
   }
+  // Maior valor em centavos que o Mercado atende agora numa única oferta, já com o
+  // limite por negociação de cada mediador e sem nós bloqueados.
+  liquidity(kind) {
+    check(['payPix','receivePix'].includes(kind));
+    const blockedWallets=new Set(this.state.orders.filter(o=>this.blocked.has(o.peer) && o.remote?.wallet).map(o=>o.remote.wallet));
+    const usable=this.mesh.offers().filter(o=>!blockedWallets.has(String(o.wallet).toLowerCase()));
+    return capacity(usable,kind==='payPix'?'Compra':'Venda',this.blocked,
+      o=>pixLimit(this.state,o.node,this.stats.get(o.node)));
+  }
   async swap(kind,cents,code='',repeat=false,api) {
     check(['payPix','receivePix'].includes(kind) && valid(cents));
     check(kind!=='receivePix' || cents>1,'O recebimento exige pelo menos R$ 0,02 para o teste PIX.');
@@ -288,6 +297,8 @@ export class Engine {
       check(!this.state.orders.some(o=>o.code===code && pending(o)),'Já existe um pagamento pendente para este código.');
     }
     const side = kind === 'payPix' ? 'Compra' : 'Venda';
+    const max = this.liquidity(kind);
+    check(cents <= max, liquidityShortage(max));
     const offers = candidates(this.mesh.offers(),side,cents,this.blocked);
     check(offers.length,'Sem oferta que cubra o valor integral deste PIX.');
     for (const offer of offers) {
