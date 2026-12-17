@@ -44,6 +44,7 @@ export function status(o) {
   if (o.hashes) return 'Aguardando a confirmação na Celo e as duas assinaturas';
   if (o.credit) return 'PIX recebido. Autorize o envio de USDC.';
   if (old(o)) return 'Prazo encerrado. Confira o extrato antes de gerar outra cobrança.';
+  if (o.kind==='receivePix' && o.agreement?.data.full===1 && o.pixPaid) return 'PIX confirmado pelo mediador. Aguardando USDC';
   if (o.kind==='receivePix' && o.agreement?.data.remainder) {
     if (o.pixPaid) return 'PIX confirmado pelo mediador. Aguardando USDC';
     return !o.pixChecked ? 'Aguardando o PIX de teste de R$ 0,01' : 'Teste confirmado. Aguardando o PIX restante';
@@ -305,6 +306,9 @@ export class Engine {
     for (const offer of offers) {
       if (this.state.orders.some(o=>this.blocked.has(o.peer) && o.remote?.wallet===offer.wallet.toLowerCase())) continue;
       const req = {kind,id:crypto.randomUUID(),wallet:this.account.address,cents,code,offer:offer.id,price:offer.price};
+      // PIX Copia e Cola com o valor total: bancos não fazem a etapa de R$ 0,01. Os testes de
+      // valor mínimo ficam só na rede Zypay (USDC). Mediadores antigos ignoram e mandam o teste.
+      if (kind==='receivePix') req.full=1;
       if (cents>pixLimit(this.state,offer.node,this.stats.get(offer.node))) continue;
       // Recebimento PIX: o mediador precisa ter na Celo o USDC e a comissão antes de qualquer PIX.
       if (kind==='receivePix') {
@@ -329,11 +333,12 @@ export class Engine {
       d.expires<=expiry()+60000 && d.from===(incoming ? remote : r.wallet) && d.to===(incoming ? r.wallet : remote) &&
       d.gross===(normal ? source.gross : convert(r.cents,r.price)) && d.cents===(r.cents||0) &&
       d.price===(r.price||0) && d.offer===(r.offer||'') && d.pix===await digest(code) &&
-      (incoming ? pixCode(code).cents===1 && /^[a-f0-9]{64}$/.test(d.remainder) : code===(r.code||'')) &&
+      (incoming ? (d.full===1 ? r.full===1 && pixCode(code).cents===d.cents && d.remainder===undefined :
+        pixCode(code).cents===1 && /^[a-f0-9]{64}$/.test(d.remainder)) : code===(r.code||'')) &&
       d.probe===1 && d.audit===1 && valid(d.minimum) &&
       (normal ? d.expires===source.expires : d.offer===source.id) && !this.order(r.id));
     check(incoming ? d.minimum===d.gross : d.minimum<=d.gross-fee(d.gross));
-    // Antes de exibir o PIX de teste, confere de novo o saldo público do mediador.
+    // Antes de exibir o PIX, confere de novo o saldo público do mediador.
     if (incoming) check((await liquid(remote,owed(d,d.gross))).ok,'O mediador não tem saldo USDC suficiente. Nenhum PIX foi solicitado.');
     this.assert();
     const evidence=await this.certify(r.id,this.me,node,r.kind,r.ballot,ballot);
@@ -411,7 +416,16 @@ export class Engine {
       probe:1,audit:1,certificate};
     const q = await celo.quote(base,await digest(base));
     let trial;
-    if (sell) {
+    if (sell && r.full===1) {
+      this.assert();
+      charge = await provider.create(cents,id);
+      check(!this.state.orders.some(item=>[item.trial,item.ref].some(ref=>ref===charge.ref)),
+        'A instituição reutilizou uma cobrança PIX.');
+      code = charge.code;
+      check(pixCode(code).cents===cents,'A cobrança PIX não tem o valor combinado.');
+      base.full=1;
+      charge={ref:charge.ref};
+    } else if (sell) {
       this.assert();
       trial = await provider.create(1,crypto.randomUUID());
       code = trial.code;
@@ -460,11 +474,11 @@ export class Engine {
       return true;
     }
     if (action==='pixStage') {
-      check(o.peerLink && o.maker && o.kind==='receivePix' && d.remainder);
+      check(o.peerLink && o.maker && o.kind==='receivePix' && (d.remainder || d.full===1));
       // Liberar apenas depois de persistir a confirmação do primeiro PIX.
       await this.saved;
       this.assert();
-      let release=o.pixChecked && !o.credit && !old(o);
+      let release=!!d.remainder && o.pixChecked && !o.credit && !old(o);
       if (release && !(await liquid(this.account.address,owed(d,d.gross))).ok) {
         // Sem liquidez o restante do PIX não é liberado ao pagador.
         release=false;
@@ -734,7 +748,7 @@ export class Engine {
   async settle(o) {
     const d = o.agreement.data;
     if (o.queuedPix && !o.paying) return this.releasePix(o);
-    if (d.remainder && !o.maker && !o.pixPaid && !o.hashes && !old(o) && connected(o.peer)) {
+    if ((d.remainder || d.full===1) && !o.maker && !o.pixPaid && !o.hashes && !old(o) && connected(o.peer)) {
       const stage=await this.mesh.request(o.peer,o.id,'pixStage',{id:o.id,tag:o.tag});
       check(stage.tag===o.tag);
       if (stage.paid) {
@@ -742,7 +756,7 @@ export class Engine {
         o.pixPaidAt??=now();
         delete o.code;
         await this.save();
-      } else if (stage.code && !o.pixChecked) {
+      } else if (d.remainder && stage.code && !o.pixChecked) {
         check(await digest(stage.code)===d.remainder && pixCode(stage.code).cents===d.cents-1);
         // O restante só aparece se o mediador ainda tiver o USDC prometido.
         if (!(await liquid(d.from,owed(d,d.gross))).ok)
