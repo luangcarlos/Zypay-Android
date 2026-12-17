@@ -6,10 +6,11 @@ import { MAX_LINKS, MIN_LINKS, targets } from './topology.js';
 import { Link } from './rtc.js';
 import { Messages } from './messages.js';
 import { Sessions } from './sessions.js';
-import { Ages, Bucket, budget, remember, diversify, chooseAnchors, siteOf, MAX_FEDERATED, MAX_PER_SITE,
+import { FRESH_MS, Ages, Bucket, budget, remember, diversify, chooseAnchors, siteOf, MAX_FEDERATED, MAX_PER_SITE,
   MAX_YOUNG_LINKS } from './defense.js';
 
-const fresh = card => card && card.at >= Date.now() - 40000;
+const RING_TTL = 3;
+const fresh = card => card && card.at >= Date.now() - FRESH_MS;
 const ATTESTED_MS = 300000;
 
 export class Network {
@@ -47,6 +48,7 @@ export class Network {
     this.waitingOffers = new Map();
     this.earlyIce = new Map();
     this.seen = new Map();
+    this.rings = new Map();
     this.publish = publish;
     this.quality = new Quality(store.quality);
     this.rtcAvailable = typeof RTCPeerConnection === 'function';
@@ -136,7 +138,7 @@ export class Network {
   activeIds() {
     const active = [];
     const { state, url, roster = new Set(), collecting = new Set(), complete } = this.bootstrap;
-    const windowMs = Math.max(40000, 25000 + Math.ceil(roster.size / 128) * 10000);
+    const windowMs = Math.max(FRESH_MS, 25000 + Math.ceil(roster.size / 128) * 10000);
     const now=Date.now();
     for (const id of this.recent) {
       const card=this.cards.get(id);
@@ -192,7 +194,7 @@ export class Network {
       bootstraps: [...this.boots], manual:[...this.bootstrap.manual], federated:[...this.federated.keys()],
       peers: Object.fromEntries([...connected, ...assisted].map(id => [id, {
         via: this.cards.get(id)?.via ?? null, age: this.ages.age(id), weak: !strongWork(id, this.cards.get(id)?.work) }])),
-      strongWork: strongWork(this.id, this.identity.work), registered: this.registered, slots: this.links.size,
+      strongWork: strongWork(this.id, this.identity.work), quiet: this.quiet(), registered: this.registered, slots: this.links.size,
       active: this.activeIds(), connected, assisted, onlinePeers:[...connected,...assisted],
       checkedBootstraps: [...this.bootstrap.checked].filter(([, until]) => until > Date.now()).map(([url]) => url),
       pending: this.messages.outbox.size,
@@ -470,6 +472,9 @@ export class Network {
       await this.messages.receive(msg.packet, link, msg.ttl);
     } else if (msg.type === 'relay' && Number.isInteger(msg.ttl) && msg.ttl >= 0 && msg.ttl <= 8) {
       await this.receiveSignal(msg.packet, link, msg.ttl);
+    } else if (msg.type === 'ring' && Number.isInteger(msg.ttl) && msg.ttl >= 0 && msg.ttl <= RING_TTL &&
+        typeof msg.to === 'string' && /^[a-f0-9]{64}$/.test(msg.to)) {
+      this.receiveRing(msg.to, link, msg.ttl);
     }
   }
 
@@ -563,13 +568,46 @@ export class Network {
     else this.waitingSince ||= Date.now();
   }
 
+  // Modo silencioso: com 3 canais prontos e nada em negociação, o bootstrap é consultado a cada ~30 s.
+  quiet(now = Date.now()) {
+    let ready = 0;
+    for (const link of this.links.values()) if (link.ready) ready++;
+    const s = this.sessions;
+    return ready >= MIN_LINKS && !this.waitingSince && !this.messages.pending.size && !this.negotiating() &&
+      !s.negotiating() && !s.rows.size && !(s.busyUntil > now);
+  }
+
+  // Campainha: avisa pela malha que há algo na caixa postal do destino. Não leva conteúdo;
+  // o destino só antecipa a próxima consulta ao próprio bootstrap (no máximo uma a cada 2 s).
+  ring(to) {
+    if (this.closed || !this.cards.has(to)) return;
+    remember(this.rings, to + ':' + Math.floor(Date.now() / 2000), Date.now() + 5000, 4096);
+    const direct = this.links.get(to);
+    if (direct?.ready && direct.send({ type: 'ring', to, ttl: 0 })) return;
+    this.broadcast({ type: 'ring', to, ttl: RING_TTL });
+  }
+
+  receiveRing(to, source, ttl) {
+    if (to === this.id) return this.bootstrap.wake();
+    const now = Date.now();
+    if (!ttl || !this.cards.has(to) || !budget(source, 'ring') ||
+        !remember(this.rings, to + ':' + Math.floor(now / 2000), now + 5000, 4096)) return;
+    const message = { type: 'ring', to, ttl: ttl - 1 };
+    const direct = this.links.get(to);
+    if (!(direct?.ready && direct.send({ ...message, ttl: 0 }))) this.broadcast(message, source);
+  }
+
   async signal(id, description) {
     const peer = this.cards.get(id);
     const packet = await encryptSignal(this.identity, peer, description);
     if (this.closed) return;
     try {
       if (!this.bootstrap.enabled || (peer.via === this.bootstrap.url && this.bootstrap.state !== 'online')) throw Error();
+      // Vizinho direto primeiro. Senão, a oferta fica no bootstrap e a campainha acorda o destino.
+      const direct = this.links.get(id);
+      if (direct?.ready && direct.send({ type: 'relay', ttl: 0, packet })) return;
       await this.bootstrap.request(peer.via, 'signal', { packet }, this.bootstrap.controller.signal);
+      this.ring(id);
     } catch {
       // Caminho alternativo durante uma indisponibilidade do serviço de sinalização.
       if (!this.broadcast({ type: 'relay', ttl: 8, packet })) throw Error('Sem rota');

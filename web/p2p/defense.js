@@ -19,10 +19,15 @@ export class Bucket {
 }
 
 // Reservas por canal: anúncios verificados, identidades novas, retransmissões e bootstraps.
+// Validade de um anúncio sem canal aberto. Cobre o intervalo do modo silencioso
+// (30 s + variação) com folga para uma consulta perdida.
+export const FRESH_MS = 80000;
+
 export const LIMITS = Object.freeze({
   cards: [256, 32],      // verificações ECDSA de anúncios recebidos
   fresh: [512, 4],       // identidades nunca vistas, contra inundação Sybil do histórico
   relay: [48, 12],       // pacotes encaminhados para terceiros (roteamento)
+  ring: [24, 4],         // avisos de caixa postal repassados pela malha
   boots: [4, 1 / 60]     // endereços de bootstrap desconhecidos anunciados
 });
 export function budget(link, kind, count = 1, now = Date.now()) {

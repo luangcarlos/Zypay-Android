@@ -21,6 +21,10 @@ export function endpoint(value) {
   } catch { return null; }
 }
 
+// Intervalo de sincronização de um nó com 3 canais WebRTC prontos e nada pendente.
+// Mensagens e ofertas para ele chegam pela malha ou acordam a consulta pela campainha.
+export const QUIET_MS = 30000;
+
 const options = body => ({
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
   credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer'
@@ -287,15 +291,16 @@ export class Bootstrap {
         this.messageAcks.push(item.token);
       }
       n.reconcile();
+      const quiet = n.quiet();
       if (url !== this.preferred && Date.now() >= this.nextReturn) {
-        this.nextReturn = Date.now() + 15000;
+        this.nextReturn = Date.now() + (quiet ? 120000 : 15000);
         this.tryPreferred(signal).catch(() => {});
       } else if (Date.now() >= this.nextDirectory) this.discover(signal).catch(() => {});
       const large = this.compact || this.roster.size >= 512;
       const fast = n.messages.pending.size || n.sessions.negotiating() || (!this.complete && this.after);
       const interval = fast || n.negotiating() ? 900 : n.sessions.busyUntil>Date.now() ? 1000 :
-        n.sessions.rows.size ? 3000 : large ? 8000 : 3000;
-      this.timer = setTimeout(() => this.poll(signal), interval + Math.random() * (large ? 800 : 200));
+        n.sessions.rows.size ? 3000 : quiet ? QUIET_MS : large ? 8000 : 3000;
+      this.timer = setTimeout(() => this.poll(signal), interval + Math.random() * (quiet ? 3000 : large ? 800 : 200));
     } catch (e) {
       if (signal.aborted) return;
       this.state = 'offline';
