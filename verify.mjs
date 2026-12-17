@@ -42,7 +42,9 @@ assert.ok(permissions.every(p=>['INTERNET','ACCESS_NETWORK_STATE','CAMERA','NFC'
 const tmp=mkdtempSync(join(tmpdir(),'zy-check-apk-'));
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 try {
-  execFileSync('tar',['-xf',apk,'-C',tmp,'assets/'],{windowsHide:true});
+  // O tar do Windows (bsdtar) lê ZIP; no Linux e no macOS do CI usa-se unzip.
+  if(process.platform==='win32') execFileSync('tar',['-xf',apk,'-C',tmp,'assets/'],{windowsHide:true});
+  else execFileSync('unzip',['-q',apk,'assets/*','-d',tmp]);
   const asset=name=>read(join(tmp,'assets',name));
   const {release,assets}=JSON.parse(asset('zy-version.json'));
   for (const [name,expected] of Object.entries(assets)) {
