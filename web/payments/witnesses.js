@@ -27,7 +27,9 @@ export function correlations(orders) {
   };
 }
 const random=()=>crypto.getRandomValues(new Uint32Array(1))[0]/4294967296;
-export function selectWitnesses(candidates,engine,rng=random) {
+// Informação local da malha: bootstrap declarado e idade observada neste dispositivo.
+const meshInfo=()=>{try {return globalThis.ZypayP2P?.getState?.().peers||{};} catch {return {};}};
+export function selectWitnesses(candidates,engine,rng=random,peers=meshInfo()) {
   const state=engine?.state||{orders:[]};
   const correlated=correlations(state.orders);
   const remaining=new Set(candidates.filter(n=>!engine?.blocked.has(n)));
@@ -39,7 +41,11 @@ export function selectWitnesses(candidates,engine,rng=random) {
   }
   const selected=[];
   while (selected.length<3 && remaining.size) {
-    const weights=[...remaining].map(n=>[n,score.get(n)*(selected.some(other=>correlated(n,other)) ? 0.125 : 1)]);
+    // Contra maioria artificial (51%): identidades recém-vistas ou com prova provisória pesam menos e duas
+    // testemunhas que usam o mesmo bootstrap são evitadas quando há alternativa.
+    const via=n=>peers[n]?.via;
+    const weights=[...remaining].map(n=>[n,score.get(n)*(selected.some(other=>correlated(n,other)) ? 0.125 : 1)*
+      (peers[n] && (peers[n].age<1800000 || peers[n].weak) ? 0.5 : 1)*(via(n) && selected.some(other=>via(other)===via(n)) ? 0.5 : 1)]);
     let ticket=rng()*weights.reduce((total,[,w])=>total+w,0);
     const [winner]=weights.find(([,w])=>(ticket-=w)<0)||weights.at(-1);
     remaining.delete(winner);

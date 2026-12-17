@@ -21,9 +21,13 @@ export class Quality {
 
   sample(id, milliseconds) { this.change(id, 1, milliseconds); }
   failure(id) { this.change(id, -3); }
+  // Isolamento progressivo: 1, 5, 25 e 125 minutos. Reincidentes não voltam logo à malha.
   violation(id) {
     const row = this.change(id, -10);
-    if (row.score <= -10) row.until = Date.now() + 60000;
+    if (row.score <= -10 && !(row.until > Date.now())) {
+      row.strikes = Math.min(4, (row.strikes || 0) + 1);
+      row.until = Date.now() + 60000 * 5 ** (row.strikes - 1);
+    }
   }
   blocked(id) { return this.rows.get(id)?.until > Date.now(); }
 

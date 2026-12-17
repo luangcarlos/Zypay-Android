@@ -10,6 +10,7 @@ import { signed, verify, journal, lockKey, validateBlock } from './journal.js';
 import { migrateReports, reputation } from './reputation.js';
 import { collect, certify, checkCertificate } from './vote.js';
 import { present, verifyInstallation } from './installation.js';
+import { liquid, owed, pendingCost, shortage, counterpart } from './liquidity.js';
 import { address, check, candidates, convert, digest, fee, valid, uuid, pixCode, parseInvoice, invoiceCode,commissionAddress } from './rules.js';
 
 const life = 900000;
@@ -17,8 +18,11 @@ const expiry = () => Date.now()+life;
 const stale = 'Cobrança expirada ou já usada.';
 const wait = 'Mantenha os dois aplicativos abertos e conectados.';
 const now = () => Date.now();
-const old = o => o.expires <= now() && !o.txs && !o.hashes && !o.credit;
-export const canStop=o=>o.kind==='payPix' && o.sender && o.txs && (o.plan || o.txs.length===3) && !o.probeAck &&
+// Prazo para o mediador concluir a entrega depois de receber o pagamento integral.
+export const deliveryWindow = 6*3600000;
+// Um PIX já pago ao mediador continua pendente até a entrega do USDC ou a denúncia.
+const old = o => o.expires <= now() && !o.txs && !o.hashes && !o.credit && !o.pixPaid;
+export const canStop=o=>['payPix','zypay'].includes(o.kind) && o.sender && o.txs && (o.plan || o.txs.length===3) && !o.probeAck &&
   !o.txs[1]?.attempts && !o.txs[1]?.sent;
 export const pending = o => !o.done && !o.failed && (!old(o) || o.kind === 'receivePix' && o.ref);
 export function status(o) {
@@ -32,7 +36,8 @@ export function status(o) {
   if (o.readyPix && !o.end) return 'USDC recebido. O PIX só será enviado após a finalização na Celo.';
   if (o.pilot && !o.hashes && !old(o)) return 'Teste confirmado. Aguardando o restante em USDC';
   if (canStop(o) && o.expires<=now()) return 'Prazo encerrado após o teste. O restante não será enviado.';
-  if (o.txs && o.kind!=='zypay' && !o.probeAck) return 'Aguardando confirmação do teste de 0,000001 USDC pelos dois nós';
+  if (o.fraud) return o.error;
+  if (o.txs && (o.plan ? o.plan.limits.length===3 : o.kind!=='zypay') && !o.probeAck) return 'Aguardando confirmação do teste de 0,000001 USDC pelos dois nós';
   if (o.txs && !o.txs.at(-1).sent) return 'Envio em andamento. Comissão ainda não confirmada.';
   if (o.confirmed && o.kind==='payPix') return 'USDC confirmado. Aguardando o PIX e o recibo do mediador.';
   if (o.hashes) return 'Aguardando a confirmação na Celo e as duas assinaturas';
@@ -273,6 +278,12 @@ export class Engine {
       if (this.state.orders.some(o=>this.blocked.has(o.peer) && o.remote?.wallet===offer.wallet.toLowerCase())) continue;
       const req = {kind,id:crypto.randomUUID(),wallet:this.account.address,cents,code,offer:offer.id,price:offer.price};
       if (cents>pixLimit(this.state,offer.node,this.stats.get(offer.node))) continue;
+      // Recebimento PIX: o mediador precisa ter na Celo o USDC e a comissão antes de qualquer PIX.
+      if (kind==='receivePix') {
+        const gross=convert(cents,offer.price);
+        const funds=await liquid(offer.wallet,gross+fee(gross)).catch(()=>null);
+        if (!funds?.ok) continue;
+      }
       Object.assign(req,await this.presentation(req.id,offer.node,this.me));
       let result;
       try { result = await this.mesh.request(offer.node,offer.id,'open',req); }
@@ -291,9 +302,11 @@ export class Engine {
       d.gross===(normal ? source.gross : convert(r.cents,r.price)) && d.cents===(r.cents||0) &&
       d.price===(r.price||0) && d.offer===(r.offer||'') && d.pix===await digest(code) &&
       (incoming ? pixCode(code).cents===1 && /^[a-f0-9]{64}$/.test(d.remainder) : code===(r.code||'')) &&
-      d.probe===(normal?0:1) && d.audit===1 && valid(d.minimum) &&
+      d.probe===1 && d.audit===1 && valid(d.minimum) &&
       (normal ? d.expires===source.expires : d.offer===source.id) && !this.order(r.id));
     check(incoming ? d.minimum===d.gross : d.minimum<=d.gross-fee(d.gross));
+    // Antes de exibir o PIX de teste, confere de novo o saldo público do mediador.
+    if (incoming) check((await liquid(remote,owed(d,d.gross))).ok,'O mediador não tem saldo USDC suficiente. Nenhum PIX foi solicitado.');
     this.assert();
     const evidence=await certify(r.id,this.me,node,r.kind,r.ballot,ballot);
     if (!normal) checkLimit(this.state,node,this.stats.get(node),d.cents,evidence);
@@ -367,7 +380,7 @@ export class Engine {
     }
     const base = {type:'agreement',node:this.me,client:from,id,kind,expires,offer:offer?.id || '',
       from:sell ? this.account.address : wallet,to:sell ? wallet : this.account.address,gross,cents,price,
-      probe:normal?0:1,audit:1,certificate};
+      probe:1,audit:1,certificate};
     const q = await celo.quote(base,await digest(base));
     let trial;
     if (sell) {
@@ -415,35 +428,50 @@ export class Engine {
       // Liberar apenas depois de persistir a confirmação do primeiro PIX.
       await this.saved;
       this.assert();
-      return {tag:o.tag,code:o.pixChecked && !o.credit && !old(o)?o.remainder:'',paid:!!o.credit};
+      let release=o.pixChecked && !o.credit && !old(o);
+      if (release && !(await liquid(this.account.address,owed(d,d.gross))).ok) {
+        // Sem liquidez o restante do PIX não é liberado ao pagador.
+        release=false;
+        o.error=shortage;
+      }
+      return {tag:o.tag,code:release?o.remainder:'',paid:!!o.credit};
     }
     check(!o.sender);
     if (action==='ready' || action==='probe') {
       // Um PIX já creditado continua criando obrigação de entrega após expirar o QR.
       check((!d.certificate || o.peerLink) && this.canSettle(o) && !o.hashes && (!old(o) || o.kind==='receivePix' || action==='probe') &&
-        valid(r.net) && r.net>=d.minimum && r.net<=d.gross);
+        valid(r.net) && r.net>=d.minimum && r.net<=d.gross && !o.failed);
       if (action==='ready') {
         check(!o.pilot && !o.failed && !o.done && (o.kind==='receivePix' ? r.net===d.gross : r.net<=d.gross-fee(d.gross)));
         await this.checkTerms(o);
         const ballot=await collect(o.id,from,this.me,o.tag,this);
         const certificate=await certify(o.id,from,this.me,o.kind,r.ballot,ballot,o.tag);
         if (o.kind==='payPix') checkLimit(this.state,this.me,this.stats.get(this.me),d.cents,certificate);
+        // Teste de liquidez antes da primeira assinatura do remetente.
+        check((await liquid(d.from,owed(d,r.net))).ok,counterpart);
         o.authorization={ballots:[r.ballot,ballot],certificate,net:r.net};
         await this.save();
       }
       if (action==='probe') {
-        check(o.kind!=='zypay' && o.authorization && (!o.pilot || o.pilot===r.hashes[0]) &&
+        check(o.authorization && (!o.pilot || o.pilot===r.hashes[0]) &&
           (o.authorization.net===undefined || o.authorization.net===r.net));
         if (!await celo.confirmed(d,o.tag,r.net,r.hashes,1)) return {};
         o.pilot=r.hashes[0];
         await this.save();
+        // Após o teste, o remetente precisa manter o restante e a comissão.
+        // Retirar a liquidez prometida depois do teste é tratado como fraude.
+        const funds=await liquid(d.from,owed(d,r.net,true));
+        if (!funds.ok) {
+          await this.flagFraud(o,'liquidity','A carteira de origem retirou o saldo após o teste. A negociação foi encerrada e denunciada automaticamente.');
+          throw Error(counterpart);
+        }
       }
       if (o.kind==='payPix') {
         const p = await bank(this.account.id,o.binding);
         await p.decode(o.code,d.cents);
         await p.funds(d.cents);
       }
-      return {tag:o.tag,net:r.net,pilot:o.pilot,
+      return {tag:o.tag,net:r.net,pilot:o.pilot,liquid:true,
         ...(action==='ready'?{ballot:o.authorization.ballots[1],certificate:o.authorization.certificate}:{})};
     }
     if (action==='finish') {
@@ -675,10 +703,14 @@ export class Engine {
       check(stage.tag===o.tag);
       if (stage.paid) {
         o.pixPaid=true;
+        o.pixPaidAt??=now();
         delete o.code;
         await this.save();
       } else if (stage.code && !o.pixChecked) {
         check(await digest(stage.code)===d.remainder && pixCode(stage.code).cents===d.cents-1);
+        // O restante só aparece se o mediador ainda tiver o USDC prometido.
+        if (!(await liquid(d.from,owed(d,d.gross))).ok)
+          return this.flagFraud(o,'liquidity','O mediador retirou o saldo USDC após o PIX de teste. Não pague o restante. A negociação foi denunciada automaticamente.');
         o.code=stage.code;
         o.pixChecked=true;
         await this.save();
@@ -709,7 +741,8 @@ export class Engine {
       }
       return;
     }
-    if (!o.txs || !o.sender) return;
+    if (!o.sender) return this.watchDelivery(o);
+    if (!o.txs) return;
     if (!o.confirmed) {
       const count=o.plan?.limits.length||o.txs.length;
       for (let i=0;i<count;i++) {
@@ -719,8 +752,12 @@ export class Engine {
         if (i && !await celo.confirmed(d,o.tag,o.net,o.hashes,i)) return;
         if (count===3 && i===1 && !o.probeAck) {
           if (o.kind==='payPix' && o.expires<=now()) return this.stopAfterTest(o);
+          // Teste concluído: confere de novo o próprio saldo antes de assinar o restante.
+          if (!tx && o.plan && !(await liquid(o.plan.from,pendingCost(o.plan,1))).ok) throw Error(shortage);
           const result=await this.mesh.request(o.peer,o.id,'probe',{id:o.id,tag:o.tag,net:o.net,hashes:o.hashes});
           if (result.tag!==o.tag || result.net!==o.net || result.pilot!==o.hashes[0]) return;
+          // A outra ponta só responde depois de conferir o saldo da origem e da instituição.
+          check(result.liquid===true,counterpart);
           if (o.kind==='payPix' && o.expires<=now()) return this.stopAfterTest(o);
           if (tx) {o.probeAck=true;await this.save();}
         }
@@ -750,11 +787,12 @@ export class Engine {
       }
       if (!await celo.confirmed(d,o.tag,o.net,o.hashes)) return;
       o.confirmed = true;
+      o.confirmedAt = now();
       await this.save();
     }
     const ref = {id:o.id,tag:o.tag};
     const {signature,end} = await this.mesh.request(o.peer,o.id,'confirm',{...ref,net:o.net,hashes:o.hashes});
-    if (!signature) return;
+    if (!signature) return this.watchDelivery(o);
     const other = await verify(signature,'receipt');
     check(other.node===o.peer && other.other===this.me && other.id===o.id && typeof end==='string' &&
       (o.kind==='payPix' ? /^[A-Za-z0-9_-]{8,64}$/.test(end) : end==='') &&
@@ -765,6 +803,39 @@ export class Engine {
     await validateBlock(block);
     check(await this.mesh.request(o.peer,o.id,'finish',{...ref,block})===true);
     await this.complete(o,block);
+  }
+  // Detecção automática: liquidez retirada após o teste ou mediador que não
+  // entrega no prazo. Usa a mesma denúncia e as mesmas regras de bloqueio.
+  async flagFraud(o,reason,message,fail=true) {
+    if (o.fraud || o.done) return;
+    o.fraud={reason,at:now()};
+    o.error=message;
+    if (fail && !o.failed) {
+      o.failed=reason;
+      o.failedAt=now();
+      this.dropSigner(o);
+    }
+    await this.save();
+    if (o.reportedAt) return;
+    try { await this.reportFailure(o); }
+    catch {
+      o.reportedAt??=now();
+      await this.saveReputation();
+    }
+  }
+  async watchDelivery(o) {
+    if (o.done || o.failed || o.fraud) return;
+    const since=o.kind==='payPix' && o.sender ? o.confirmedAt : o.kind==='receivePix' && !o.maker ? o.pixPaidAt : 0;
+    if (!since) return;
+    const d=o.agreement.data;
+    // PIX pago e teste USDC ainda não enviado: o mediador precisa manter o saldo.
+    if (o.kind==='receivePix' && !o.pilot && !o.hashes && now()-(this.lastLiquidity?.get(o.id)||0)>=60000) {
+      (this.lastLiquidity??=new Map()).set(o.id,now());
+      if (!(await liquid(d.from,owed(d,d.gross))).ok)
+        return this.flagFraud(o,'liquidity','O mediador retirou o saldo USDC depois de receber o PIX. A negociação foi denunciada automaticamente.',false);
+    }
+    if (now()-since>=deliveryWindow)
+      await this.flagFraud(o,'delivery','O mediador não concluiu a entrega no prazo. A negociação foi denunciada automaticamente.',false);
   }
   checkPixReceipt(o,end) {
     check(typeof end==='string' && /^[A-Za-z0-9_-]{8,64}$/.test(end) &&

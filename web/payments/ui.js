@@ -279,7 +279,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field}
       html+=row('Saldo disponível',value(q.available))+row('Comissão de 0,5%',value(q.commission))+
         row('Carteira da comissão',commissionAddress)+row('Gás máximo',value(q.cost))+row('Líquido no destino',value(q.net))+
         row('Débito máximo',value(q.required))+(q.probeTag?
-          '<p>Três envios na Celo. Primeiro, 0,000001 USDC já incluído no líquido. Após os dois nós confirmarem o teste, seguem o restante e a comissão. O teste não garante a entrega do PIX.</p>':
+          '<p>Três envios na Celo. Primeiro, 0,000001 USDC já incluído no líquido. Após os dois nós confirmarem o teste e o saldo das carteiras e da instituição, seguem o restante e a comissão.'+(o.kind==='zypay'?'':' O teste não garante a entrega do PIX.')+'</p>':
           '<p>São dois envios na Celo. Um deles pode falhar. A sobra do gás fica na sua carteira.</p>');
     }
     const payout = o.readyPix && !o.queuedPix && !o.paying && !o.done;

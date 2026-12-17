@@ -47,9 +47,23 @@ export class Link {
     this.pc.onconnectionstatechange = this.pc.oniceconnectionstatechange = () => {
       if (!this.current()) return;
       const states=[this.pc.connectionState,this.pc.iceConnectionState];
-      if (states.includes('failed') || states.includes('closed')) return this.drop();
-      if (states.includes('disconnected')) this.failedAt ||= Date.now();
-      else if (states.includes('connected') || states.includes('completed')) this.failedAt = 0;
+      if (states.includes('closed') || (states.includes('failed') && !this.opened)) return this.drop();
+      // Um canal já aberto tenta reiniciar a rota ICE antes de ser descartado. O
+      // canal de dados DTLS/SCTP continua o mesmo, sem refazer a negociação inteira.
+      if (states.includes('failed')) {
+        this.failedAt ||= Date.now();
+        this.restart();
+      } else if (states.includes('disconnected')) {
+        this.failedAt ||= Date.now();
+        clearTimeout(this.restartTimer);
+        if (this.opened) this.restartTimer=setTimeout(()=>this.restart(),2500);
+      } else if (states.includes('connected') || states.includes('completed')) {
+        if (this.restarting && this.failedAt) this.node.log('Rota WebRTC recuperada com ' + id.slice(0, 12) + '.');
+        this.failedAt = 0;
+        this.restarting = 0;
+        clearTimeout(this.restartTimer);
+        clearTimeout(this.restartRetry);
+      }
       this.node.changed();
     };
     this.pc.ondatachannel=event=>event.channel.close();
@@ -61,6 +75,7 @@ export class Link {
       clearTimeout(this.sendTimer);
       this.stopReplays();
       this.opened = true;
+      this.openedAt = Date.now();
       this.node.sessions.upgrade(id);
       this.node.retry.delete(id);
       this.measure(Date.now());
@@ -118,6 +133,53 @@ export class Link {
     this.ping = crypto.randomUUID();
     this.sentAt = performance.now();
     this.send({ type: 'ping', token: this.ping });
+  }
+
+  // Somente o menor ID oferece o reinício, evitando colisão de ofertas.
+  async restart() {
+    const pc=this.pc;
+    if (!this.current() || !this.opened || !this.failedAt || this.restarting || this.node.id > this.id ||
+        pc.signalingState !== 'stable') return;
+    this.restarting = Date.now();
+    try {
+      await pc.setLocalDescription(await pc.createOffer({ iceRestart: true }));
+      await gather(pc);
+      if (!this.current() || !this.failedAt) return;
+      const packet = { ticket: this.ticket, type: 'restart', sdp: pc.localDescription.sdp };
+      this.node.log('Reiniciando rota WebRTC com ' + this.id.slice(0, 12) + '.');
+      await this.node.signal(this.id, packet);
+      this.restartRetry = setTimeout(() => {
+        if (this.current() && this.failedAt && pc.signalingState === 'have-local-offer')
+          this.node.signal(this.id, packet).catch(() => {});
+      }, 6000);
+    } catch { this.drop(); }
+  }
+
+  async restartAnswer(sdp) {
+    const pc=this.pc;
+    if (!this.current() || !this.opened || typeof sdp!=='string') return;
+    // Oferta repetida: reenviar a mesma resposta.
+    if (this.restartReply && pc.remoteDescription?.sdp === sdp) {
+      return this.node.signal(this.id, this.restartReply).catch(() => {});
+    }
+    if (pc.signalingState !== 'stable' || this.answering) return;
+    this.answering = true;
+    try {
+      this.restarting = Date.now();
+      await pc.setRemoteDescription({ type: 'offer', sdp });
+      await pc.setLocalDescription(await pc.createAnswer());
+      await gather(pc);
+      if (!this.current()) return;
+      this.restartReply = { ticket: this.ticket, type: 'restart-answer', sdp: pc.localDescription.sdp };
+      await this.node.signal(this.id, this.restartReply);
+    } catch { this.drop(); }
+    finally { this.answering = false; }
+  }
+
+  async restartDone(sdp) {
+    if (!this.current() || this.pc.signalingState !== 'have-local-offer' || typeof sdp!=='string') return;
+    try { await this.pc.setRemoteDescription({ type: 'answer', sdp }); }
+    catch { this.drop(); }
   }
 
   scheduleCandidates() {
@@ -263,6 +325,8 @@ export class Link {
     n.links.delete(this.id);
     clearTimeout(this.sendTimer);
     clearTimeout(this.retryOffer);
+    clearTimeout(this.restartTimer);
+    clearTimeout(this.restartRetry);
     this.pc.onicecandidate=null;
     this.stopReplays();
     this.pc.oniceconnectionstatechange=this.pc.ondatachannel=null;

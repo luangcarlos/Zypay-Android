@@ -162,9 +162,14 @@ export class Bootstrap {
   }
 
   // Nunca enviar identidade, anúncios nem mensagens para um simples endereço recebido.
+  // Vizinhos do servidor, bootstraps divulgados já verificados e candidatos em sondagem.
+  federation(url) {
+    return this.neighbors.has(url) || !!this.node.federated?.has(url) || !!this.node.candidates?.has(url);
+  }
+
   async probe(url) {
     const federated=url!==this.selected && !trustedEndpoint(url,this.manual);
-    if (federated && !this.neighbors.has(url)) throw Error('Origem não autorizada');
+    if (federated && !this.federation(url)) throw Error('Origem não autorizada');
     if ((this.checked.get(url) || 0) > Date.now()) return;
     if (!this.probes.has(url)) {
       const probe = crypto.randomUUID();
@@ -175,7 +180,7 @@ export class Bootstrap {
           throw Error('Serviço de bootstrap inválido');
         }
         if (federated && (data.challenge!==challenge || data.commission!==commissionAddress ||
-            data.release!==await localRelease() || this.session!==session || !this.neighbors.has(url)))
+            data.release!==await localRelease() || this.session!==session || !this.federation(url)))
           throw Error('Bootstrap incompatível');
         this.checked.set(url, Date.now() + 300000);
         this.node.validated(url);
@@ -346,9 +351,16 @@ export class Bootstrap {
     if (!others.length) return;
     const url = others[this.directoryIndex++ % others.length];
     const after = this.cursors.get(url) || '';
-    const data = await this.request(url, 'directory', { after }, signal);
+    let data;
+    try {
+      data = await this.request(url, 'directory', { after }, signal);
+      checkPage(data, after);
+    } catch (e) {
+      if (!signal.aborted) this.node.bootFailed?.(url);
+      throw e;
+    }
     if (signal.aborted) return;
-    checkPage(data, after);
+    this.node.bootWorked?.(url);
     this.cursors.set(url, data.next);
     await this.node.learn(data.peers);
   }

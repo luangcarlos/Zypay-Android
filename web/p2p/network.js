@@ -1,13 +1,16 @@
 import { primary, installation, seeds, loopback } from './config.js';
 import { endpoint, trustedEndpoint, Bootstrap } from './bootstrap.js';
 import { Quality } from './quality.js';
-import { advertise, verifyCard, encryptSignal, decryptSignal } from './protocol.js';
+import { advertise, verifyCard, encryptSignal, decryptSignal, strongWork, strongIdentityWork } from './protocol.js';
 import { MAX_LINKS, MIN_LINKS, targets } from './topology.js';
 import { Link } from './rtc.js';
 import { Messages } from './messages.js';
 import { Sessions } from './sessions.js';
+import { Ages, Bucket, budget, remember, diversify, chooseAnchors, siteOf, MAX_FEDERATED, MAX_PER_SITE,
+  MAX_YOUNG_LINKS } from './defense.js';
 
 const fresh = card => card && card.at >= Date.now() - 40000;
+const ATTESTED_MS = 300000;
 
 export class Network {
   constructor(store, publish, notify) {
@@ -21,7 +24,22 @@ export class Network {
     this.recent = new Set(store.nodes.filter(fresh).map(card=>card.id));
     this.registered=store.nodeCount ?? this.cards.size;
     store.nodes=[];
-    this.boots = new Set(store.boots.filter(url => trustedEndpoint(url, store.manual)));
+    // Bootstraps divulgados pela rede e verificados por este dispositivo (desafio,
+    // versão e carteira de comissão). Nunca recebem a credencial do Asaas.
+    this.federated = new Map((Array.isArray(store.federated) ? store.federated : [])
+      .filter(row => Array.isArray(row) && endpoint(row[0]) === row[0] && !trustedEndpoint(row[0], store.manual))
+      .slice(-MAX_FEDERATED).map(([url, at]) => [url, { at: Number(at) || Date.now(), site: siteOf(url), failures: 0 }]));
+    this.candidates = new Map();
+    this.banned = new Map();
+    this.boots = new Set(store.boots.filter(url => trustedEndpoint(url, store.manual) || this.federated.has(url)));
+    // Idade local, âncoras e atestação de presença pelos próprios bootstraps.
+    this.ages = new Ages(store.ages);
+    this.anchors = (Array.isArray(store.anchors) ? store.anchors : []).filter(id => /^[a-f0-9]{64}$/.test(id)).slice(0, 2);
+    this.attested = new Map();
+    this.attesting = new Map();
+    this.attestBudget = new Bucket(20, 20 / 60);
+    this.attestFlight = 0;
+    this.serverSource = { id: 'bootstrap' };
     // Histórico para descoberta. O envio de dados ainda exige uma prova de serviço recente.
     this.verified = new Set((store.verified || []).filter(url => this.boots.has(url)));
     this.links = new Map();
@@ -42,17 +60,26 @@ export class Network {
     this.log('Nó local ' + this.id.slice(0, 12) + ' iniciado.');
     if (!this.rtcAvailable) this.log('WebRTC indisponível. Mensagens pelo bootstrap PHP.');
     this.bootstrap.start();
+    // Depois da primeira conexão, para não disputar CPU com a negociação inicial.
+    if (!strongWork(this.id, this.identity.work)) this.workTimer = setTimeout(() => this.upgradeWork(), 20000);
     this.monitor = setInterval(() => {
       const now = Date.now();
       this.messages.prune();
       this.messages.resume();
       this.quality.flush(this);
+      this.ages.flush(this);
       for (const [key, until] of this.seen) if (until < now) this.seen.delete(key);
+      for (const [id, until] of this.attested) if (until < now) this.attested.delete(id);
+      for (const [url, until] of this.banned) if (until < now) this.banned.delete(url);
+      this.tryCandidate(now);
+      this.attestNext(now);
+      if (!(this.nextAnchor > now)) this.updateAnchors(now);
       for (const [key,row] of this.earlyIce) if (row.until<=now || row.until>now+15000) this.earlyIce.delete(key);
       for (const [id, until] of this.retry) if (until < now) this.retry.delete(id);
       for (const link of this.links.values()) {
         if (link.ready) link.measure(now);
-        if ((!link.opened && now > link.deadline) || (link.failedAt && now - link.failedAt > 9000)) link.drop();
+        // Durante o reinício ICE, aguardar a resposta pela sinalização antes de descartar.
+        if ((!link.opened && now > link.deadline) || (link.failedAt && now - link.failedAt > (link.restarting ? 20000 : 9000))) link.drop();
       }
       if (this.links.size && this.card && this.bootstrap.enabled && this.bootstrap.state === 'offline') {
         this.contact(this.card.via).then(card => {
@@ -67,7 +94,26 @@ export class Network {
     }, 2000);
   }
 
+  // Identidades com a prova provisória de 12 bits calculam a definitiva em segundo
+  // plano. Até concluir, os outros nós a tratam como identidade fraca.
+  async upgradeWork() {
+    this.workAbort = new AbortController();
+    const started = Date.now();
+    this.log('Preparando a prova de trabalho da identidade em segundo plano.');
+    try {
+      const work = await strongIdentityWork(this.id, this.workAbort.signal);
+      if (this.closed || !strongWork(this.id, work)) return;
+      this.identity.work = work;
+      await this.store.put('local', 'identity', this.identity);
+      // O próximo anúncio já leva a prova nova.
+      if (this.card) this.card = { ...this.card, at: 0 };
+      this.log('Prova de trabalho concluída em ' + Math.round((Date.now() - started) / 1000) + ' s.');
+    } catch {}
+  }
+
   close() {
+    clearTimeout(this.workTimer);
+    this.workAbort?.abort();
     this.quality.flush(this);
     this.closed = true;
     clearInterval(this.monitor);
@@ -101,14 +147,19 @@ export class Network {
       if (!Number.isInteger(card.work) || this.quality.blocked(card.id) ||
           (!this.boots.has(card.via) && !this.bootstrap.neighbors.has(card.via) &&
            !trustedEndpoint(card.via, this.bootstrap.manual))) continue;
+      const ready = this.links.get(card.id)?.ready;
       // A saída confirmada pelo bootstrap local dispensa aguardar a expiração do anúncio.
       const local = state === 'online' && complete && card.via === url;
       const listed = roster.has(card.id) || collecting.has(card.id) ||
         this.bootstrap.bridge===id || (this.priority?.id===id && this.priority.until>now);
       // A presença de um mesmo nó pode chegar em outra página do ciclo atual.
-      if (this.links.get(card.id)?.ready || (local ? listed && card.at > now - windowMs : fresh(card))) {
+      // Um anúncio recebido só de outros nós precisa ser confirmado pelo bootstrap que
+      // ele declara. Identidades inventadas por um vizinho não entram no anel (Eclipse).
+      const vouched = this.attested.get(card.id) > now || state !== 'online' || this.bootstrap.bridge === id ||
+        (this.priority?.id === id && this.priority.until > now);
+      if (ready || (local ? listed && card.at > now - windowMs : fresh(card) && vouched)) {
         active.push(card.id);
-      }
+      } else if (!local && fresh(card) && !vouched) remember(this.attesting, card.id, card.via, 256);
     }
     return active;
   }
@@ -138,7 +189,10 @@ export class Network {
       .slice(0,MAX_LINKS-connected.length);
     return {
       id: this.id, host: this.bootstrap.url, preferred: this.bootstrap.preferred, status: this.bootstrap.state, enabled: this.bootstrap.enabled,
-      bootstraps: [...this.boots], manual:[...this.bootstrap.manual], registered: this.registered, slots: this.links.size,
+      bootstraps: [...this.boots], manual:[...this.bootstrap.manual], federated:[...this.federated.keys()],
+      peers: Object.fromEntries([...connected, ...assisted].map(id => [id, {
+        via: this.cards.get(id)?.via ?? null, age: this.ages.age(id), weak: !strongWork(id, this.cards.get(id)?.work) }])),
+      strongWork: strongWork(this.id, this.identity.work), registered: this.registered, slots: this.links.size,
       active: this.activeIds(), connected, assisted, onlinePeers:[...connected,...assisted],
       checkedBootstraps: [...this.bootstrap.checked].filter(([, until]) => until > Date.now()).map(([url]) => url),
       pending: this.messages.outbox.size,
@@ -215,7 +269,8 @@ export class Network {
 
   rememberBoot(value, source) {
     const url = endpoint(value);
-    if (!url || this.boots.has(url) || !trustedEndpoint(url, this.bootstrap.manual)) return;
+    if (!url || this.boots.has(url)) return;
+    if (!trustedEndpoint(url, this.bootstrap.manual)) return this.propose(url, source);
     if (this.boots.size >= 64 && ![primary, ...seeds, this.bootstrap.selected].includes(url)) return;
     // No XAMPP local, nomes de pasta com outra capitalização apontam para o mesmo arquivo.
     if (loopback(location.hostname) && this.boots.has(installation) && url.toLowerCase() === installation.toLowerCase()) return;
@@ -223,6 +278,108 @@ export class Network {
     this.save('bootstraps', url, { discovered: Date.now() });
     if (this.bootstrap.checked.has(url)) this.validated(url, source);
     this.log('Bootstrap registrado. ' + url);
+  }
+
+  // Endereço desconhecido anunciado por um par. Entra numa fila limitada e só é
+  // usado depois de responder ao desafio com a mesma versão e a mesma comissão.
+  propose(url, source) {
+    const now = Date.now();
+    if (!source || this.closed || this.candidates.has(url) || this.banned.get(url) > now ||
+        this.candidates.size >= 16 || !budget(source, 'boots', 1, now)) return;
+    const { hostname, port } = new URL(url);
+    if (!loopback(hostname) && (port || !/^[a-z0-9.-]+\.[a-z]{2,63}$/.test(hostname))) return;
+    this.candidates.set(url, { at: now, from: source.id });
+  }
+
+  // Uma sondagem por vez, no máximo a cada 20 segundos. Evita que anúncios falsos
+  // transformem os clientes em geradores de tráfego contra terceiros.
+  tryCandidate(now = Date.now()) {
+    if (this.closed || this.probingCandidate || this.nextCandidate > now || !this.bootstrap.enabled) return;
+    const url = this.candidates.keys().next().value;
+    if (!url) return;
+    this.nextCandidate = now + 20000;
+    this.probingCandidate = true;
+    this.bootstrap.probe(url).then(() => this.admit(url)).catch(() => this.banned.set(url, Date.now() + 3600000))
+      .finally(() => { this.candidates.delete(url); this.probingCandidate = false; });
+  }
+
+  admit(url) {
+    if (this.closed || this.boots.has(url)) return;
+    const site = siteOf(url);
+    if ([...this.federated.values()].filter(row => row.site === site).length >= MAX_PER_SITE) return;
+    if (this.federated.size >= MAX_FEDERATED) {
+      const [oldest] = [...this.federated].filter(([other]) => other !== this.bootstrap.url).sort((a, b) => a[1].at - b[1].at)[0] || [];
+      if (!oldest) return;
+      this.forget(oldest);
+    }
+    this.federated.set(url, { at: Date.now(), site, failures: 0 });
+    this.saveFederated();
+    this.boots.add(url);
+    this.save('bootstraps', url, { discovered: Date.now(), federated: true });
+    this.log('Bootstrap divulgado pela rede verificado. ' + url);
+    this.validated(url);
+  }
+
+  forget(url) {
+    if (!this.federated.delete(url)) return;
+    this.saveFederated();
+    this.boots.delete(url);
+    this.verified.delete(url);
+    this.save('bootstraps', url, undefined);
+    this.save('local', 'verified', [...this.verified]);
+    this.log('Bootstrap divulgado removido após falhas. ' + url);
+  }
+
+  saveFederated() { this.save('local', 'federated', [...this.federated].map(([url, row]) => [url, row.at])); }
+
+  // Falhas repetidas de um bootstrap divulgado o retiram da lista local.
+  bootFailed(url) {
+    const row = this.federated.get(url);
+    if (row && ++row.failures >= 3 && url !== this.bootstrap.url) this.forget(url);
+  }
+
+  bootWorked(url) {
+    const row = this.federated.get(url);
+    if (row) { row.failures = 0; row.at = Date.now(); }
+  }
+
+  attest(id) { this.attested.set(id, Date.now() + ATTESTED_MS); this.attesting.delete(id); }
+
+  // Consulta pontual ao bootstrap declarado no anúncio, com cota por minuto.
+  attestNext(now = Date.now()) {
+    const b = this.bootstrap;
+    if (this.closed || b.state !== 'online' || !this.card) return;
+    for (const [id, via] of this.attesting) {
+      if (this.attestFlight >= 2) break;
+      const card = this.cards.get(id);
+      if (!card || !fresh(card) || card.via !== via || this.attested.get(id) > now ||
+          !(via === b.url || this.boots.has(via) || b.neighbors.has(via))) {
+        this.attesting.delete(id);
+        continue;
+      }
+      if (!this.attestBudget.take(1, now)) break;
+      this.attesting.delete(id);
+      this.attestFlight++;
+      const signal = b.controller.signal;
+      b.request(via, 'directory', { find: id }, signal).then(async ({ found }) => {
+        if (!this.closed && !signal.aborted && found?.id === id && found.via === via) await this.learn([found]);
+      }).catch(() => {}).finally(() => this.attestFlight--);
+    }
+  }
+
+  updateAnchors(now = Date.now()) {
+    this.nextAnchor = now + 60000;
+    const next = chooseAnchors(this.links, { ages: this.ages, quality: this.quality, now });
+    if (!next.length || next.join() === this.anchors.join()) return;
+    this.anchors = next;
+    this.save('local', 'anchors', next);
+  }
+
+  // Identidade jovem, com prova de trabalho provisória ou anunciada por um bootstrap
+  // divulgado, que o usuário não escolheu.
+  risky(id, now = Date.now()) {
+    const card = this.cards.get(id), via = card?.via;
+    return this.ages.young(id, now) || (!!via && this.federated.has(via)) || !strongWork(id, card?.work);
   }
 
   validated(url, source) {
@@ -258,13 +415,20 @@ export class Network {
     this.broadcast({ type: 'directory', cards: [card], boots: [] });
   }
 
-  async learn(entries, source) {
+  // Sem origem, os anúncios vieram de um bootstrap e contam como presença atestada.
+  async learn(entries, source, attest = !source) {
     const updates = [];
     let changed = false;
     for (const entry of entries) {
       if (this.closed || (source && !source.current())) return;
-      if (!entry || entry.id === this.id || this.cards.get(entry.id)?.at >= entry.at ||
-          typeof entry.via !== 'string' || endpoint(entry.via) !== entry.via) continue;
+      if (!entry || entry.id === this.id || typeof entry.via !== 'string' || endpoint(entry.via) !== entry.via) continue;
+      const known = this.cards.get(entry.id);
+      if (known?.at >= entry.at) {
+        if (attest && known.at === entry.at && known.proof === entry.proof) this.attest(entry.id);
+        continue;
+      }
+      // Cotas por vizinho: verificações de assinatura e identidades nunca vistas.
+      if (source && (!budget(source, 'cards') || (!known && !budget(source, 'fresh')))) break;
       const card = await verifyCard(entry).catch(() => null);
       if (this.closed) return;
       if (!card) {
@@ -277,11 +441,15 @@ export class Network {
       if (old && (old.at >= card.at || old.dh !== card.dh)) continue;
       if (!old) this.registered++;
       this.cards.set(card.id, card);
+      this.ages.seen(card.id);
+      if (attest) this.attest(card.id);
       if (fresh(card)) this.recent.add(card.id);
       if (!old || old.via !== card.via || !fresh(old)) changed = true;
       // A atividade expira em memória. O registro permanente não precisa de escrita a cada pulso.
       if (!old || !Number.isInteger(old.work) || old.via !== card.via) this.save('nodes', card.id, card);
-      this.rememberBoot(card.via, source);
+      // Um anúncio entregue pelo próprio bootstrap também pode revelar um servidor novo,
+      // por exemplo quando o remetente de uma sinalização usa outro bootstrap.
+      this.rememberBoot(card.via, source || (attest ? this.serverSource : undefined));
       // Evitar inundar toda a malha com cada renovação de presença do mesmo servidor.
       if (!(this.bootstrap.grouped && card.via===this.bootstrap.url && source) &&
           (!old || old.via !== card.via || card.via !== this.bootstrap.url || this.bootstrap.state !== 'online') &&
@@ -327,15 +495,23 @@ export class Network {
       plan.preferred.add(id);
       plan.reserve.delete(id);
     };
-    if (cross) prefer(bridge);
-    if (this.priority?.until > Date.now() && this.cards.has(this.priority.id)) prefer(this.priority.id);
-    return plan;
+    const pinned = new Set();
+    if (cross) { prefer(bridge); pinned.add(bridge); }
+    if (this.priority?.until > Date.now() && this.cards.has(this.priority.id)) {
+      prefer(this.priority.id);
+      pinned.add(this.priority.id);
+    }
+    return diversify(plan, { ages: this.ages, quality: this.quality, risky: id => this.risky(id),
+      anchors: this.anchors, pinned, active: members, max: MAX_LINKS });
   }
 
   // As cinco vagas incluem ofertas e respostas em andamento. Nunca criamos um
   // RTCPeerConnection antes de reservar capacidade dos dois tipos de negociação.
   reserve(id, preferred, ticket) {
     if (!this.rtcAvailable || this.links.has(id) || this.closed || this.quality.blocked(id)) return;
+    // Vagas para identidades suspeitas são limitadas mesmo com capacidade livre.
+    if (!preferred.has(id) && this.links.size >= MIN_LINKS && this.risky(id) &&
+        [...this.links.keys()].filter(other => this.risky(other)).length >= MAX_YOUNG_LINKS) return;
     if (this.links.size >= MAX_LINKS) {
       if (!preferred.has(id)) return;
       const spare = this.links.get(this.quality.rank([...this.links.keys()].filter(key => !preferred.has(key))).at(-1));
@@ -367,7 +543,7 @@ export class Network {
     for (const id of preferred) {
       if (this.retry.has(id) || this.links.has(id)) continue;
       if (this.id > id) {
-        if (!this.waitingOffers.has(id)) this.waitingOffers.set(id,now+14000);
+        if (!this.waitingOffers.has(id)) this.waitingOffers.set(id,now+9000);
         if (this.waitingOffers.get(id)>now) continue;
         this.waitingOffers.delete(id);
       }
@@ -405,10 +581,10 @@ export class Network {
         typeof packet.iv !== 'string' || packet.iv.length !== 16 || !Number.isSafeInteger(packet.at) ||
         Math.abs(Date.now() - packet.at) > 45000 || !this.cards.has(packet.from)) return;
     const tag = packet.from + ':' + packet.iv;
-    if (this.seen.has(tag) || this.seen.size >= 4096) return;
-    this.seen.set(tag, Date.now() + 95000);
+    if (!remember(this.seen, tag, Date.now() + 95000, 4096)) return;
     if (packet.to !== this.id) {
-      if (source && ttl && this.cards.has(packet.to)) {
+      // Cota de encaminhamento por vizinho. Um par não amplia tráfego pela malha.
+      if (source && ttl && this.cards.has(packet.to) && !this.quality.blocked(packet.from) && budget(source, 'relay')) {
         const message = { type: 'relay', packet, ttl: ttl - 1 };
         if (!this.links.get(packet.to)?.send(message)) this.broadcast(message, source);
       }
@@ -430,6 +606,10 @@ export class Network {
         this.earlyIce.set(id,row);
       }
       if (row.batches.size<3) row.batches.add(sdp);
+    } else if (type === 'restart' && link?.ticket===ticket && link.opened) {
+      await link.restartAnswer(sdp);
+    } else if (type === 'restart-answer' && link?.ticket===ticket && link.opened) {
+      await link.restartDone(sdp);
     } else if (type === 'answer' && link?.ticket===ticket) {
       await link.answer(sdp);
     } else if (type === 'offer') {

@@ -1,4 +1,5 @@
 import { encryptMessage, decryptMessage, sessionPrefix } from './protocol.js';
+import { budget, remember } from './defense.js';
 
 const HOPS = 4;
 const LIFETIME = 24 * 60 * 60 * 1000;
@@ -158,10 +159,11 @@ export class Messages {
 
   forward(packet, source, ttl) {
     const n = this.node;
-    if (!source || !ttl || !n.cards.has(packet.to) || source.id === packet.to) return;
+    if (!source || !ttl || !n.cards.has(packet.to) || source.id === packet.to || n.quality.blocked(packet.from)) return;
     const key = packet.from + ':' + packet.iv;
-    if (this.forwarded.has(key) || this.forwarded.size >= 1024) return;
-    this.forwarded.set(key, packet.at + 45000);
+    // Sem recusar tudo quando a tabela enche e com cota de encaminhamento por vizinho.
+    if (this.forwarded.has(key) || !budget(source, 'relay')) return;
+    remember(this.forwarded, key, packet.at + 45000, 4096);
     const next = frame(packet, ttl - 1);
     if (!n.links.get(packet.to)?.send(next)) n.broadcast(next, source);
   }
