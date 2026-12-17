@@ -1,6 +1,6 @@
 import { startEngine, pending, status, canStop } from './engine.js';
 import {listenApi} from '../api/service.js';
-import { brl, usdc, units, invoiceCode, pixCode, commissionAddress, check, fee } from './rules.js';
+import { brl, usdc, units, invoiceCode, pixCode, commissionAddress, check, fee, liquidityShortage, pageOf } from './rules.js';
 import { balance } from './celo.js';
 import {invoiceBRL,exchange,currentPrice,paired,centsFor} from './prices.js';
 import { policy } from './reputation.js';
@@ -114,7 +114,7 @@ export async function detector() {
   }};
 }
 
-export function paymentUI({access,render,back,toast,ask,movements,refresh,field}) {
+export function paymentUI({access,render,back,toast,ask,movements,refresh,field,pagination=()=>''}) {
   const pasted=new WeakMap(),reviewed=new WeakMap();
   document.addEventListener('paste',event=>{
     if (event.target.id!=='transferCode' || !event.clipboardData) return;
@@ -122,6 +122,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field}
   },true);
   document.addEventListener('input',event=>{
     if (event.target.id==='transferCode' && event.isTrusted && !event.target.value) pasted.delete(event.target);
+    if (event.target.id==='receiveValue' || event.target.id==='pixAmount') liquidityCheck();
   },true);
   let engine,close,controller,current,quote,loading,reason,version=0;
   const leave = () => {
@@ -139,7 +140,32 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field}
     }
   };
   const sideFor = kind => kind==='payPix'?'Compra':'Venda';
-  const available = kind => engine?.mesh.offers().some(o=>o.side===sideFor(kind));
+  const liquidity = kind => { try { return engine?.liquidity(kind) || 0; } catch { return 0; } };
+  const available = kind => liquidity(kind)>0;
+  // Regra de liquidez: o valor digitado é conferido contra as ofertas vigentes do Mercado
+  // antes de prosseguir. Sem oferta única que atenda, o aviso aparece na hora e o botão trava.
+  function liquidityInput() {
+    const input=$('pixAmount') || ($('receiveValue')?.form?.dataset.method==='PIX' ? $('receiveValue') : null);
+    return input && {input,kind:input.id==='pixAmount'?'payPix':'receivePix',hint:$('liquidityHint')};
+  }
+  function liquidityOver() {
+    const f=liquidityInput();
+    if (!f || !engine || !f.input.value.trim()) return false;
+    let cents;
+    try { cents=units(f.input.value,2); } catch { return false; }
+    return cents>liquidity(f.kind);
+  }
+  function liquidityCheck() {
+    const f=liquidityInput();
+    if (!f?.hint) return;
+    const max=engine ? liquidity(f.kind) : 0, over=liquidityOver();
+    const text=!engine ? '' : over ? liquidityShortage(max) :
+      max>0 ? 'Liquidez disponível no Mercado: até '+brl(max)+' por operação.' : liquidityShortage(0);
+    if (f.hint.textContent!==text) f.hint.textContent=text;
+    f.hint.className=over||engine&&!max ? 'error' : 'hint';
+    const button=f.input.form?.querySelector('button.primary');
+    if (button && !f.input.form.hasAttribute('aria-busy')) button.disabled=!!engine && (over || !max);
+  }
   function reputationHtml(o) {
     const s=engine.stats.get(o.peer);
     let html=row('Falhas locais consecutivas',(s?.failures || 0)+' de '+policy.localFailures);
@@ -177,16 +203,20 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field}
       if (($('orderStatus').textContent !== next ||
           !!$('apiWaiting')!==(engine.apiPermit?.id===current.id)) && !$('payPassword') && !loading) show(current);
     }
-    if ($('offerList')) $('offerList').innerHTML = offersHtml($('offerList').dataset.side);
+    if ($('offerList')) {
+      const html=offersHtml($('offerList').dataset.side);
+      if ($('offerList').innerHTML!==html) $('offerList').innerHTML=html;
+    }
     const notice=$('pixAvailability');
     if (notice) {
-      const enabled=available(notice.dataset.kind);
-      notice.textContent=enabled ? 'Há ofertas no Mercado. A disponibilidade depende do valor.' :
+      const max=liquidity(notice.dataset.kind);
+      notice.textContent=max ? 'Há ofertas no Mercado. O valor de cada operação é limitado à liquidez disponível.' :
         'PIX indisponível. Aguardando ofertas no Mercado.';
       for (const el of notice.closest('section').querySelectorAll('button')) {
-        if (!el.form?.hasAttribute('aria-busy')) el.disabled=!enabled;
+        if (!el.form?.hasAttribute('aria-busy')) el.disabled=!max;
       }
     }
+    liquidityCheck();
   }
   let session;
   function start() {
@@ -268,10 +298,11 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field}
     const pix = method==='PIX';
     panel(`<h2>Receber com ${method}</h2>${pix ? pixAvailability('receivePix') : ''}
       <form data-submit="submitReceiveAmount" data-method="${method}"><label for="receiveValue">Valor a receber (R$)</label>
-      <input id="receiveValue" required inputmode="decimal" maxlength="24" placeholder="0,00"><button class="primary">Continuar</button></form>`,'selectTab|Receber');
+      <input id="receiveValue" required inputmode="decimal" maxlength="24" placeholder="0,00">${pix?'<p id="liquidityHint" role="status" class="hint"></p>':''}<button class="primary">Continuar</button></form>`,'selectTab|Receber');
   }
   function receive() {
     const pix = $('receiveValue').form.dataset.method==='PIX', value=$('receiveValue').value;
+    if (pix && liquidityOver()) return error(Error(liquidityShortage(liquidity('receivePix'))));
     execute(e=>pix?e.swap('receivePix',units(value,2)):invoiceBRL(e,units(value,2)),show);
   }
   function review(method,raw) {
@@ -286,13 +317,16 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field}
         <form data-submit="pixRequest"><input type="hidden" id="pixString" value="${esc(value)}">
         <label for="pixAmount">Valor do PIX (R$)</label><input id="pixAmount" inputmode="decimal" required
           ${pix.cents?'readonly value="'+(pix.cents/100).toFixed(2).replace('.',',')+'"':''}>
+        <p id="liquidityHint" role="status" class="hint"></p>
         <button class="primary">Buscar oferta</button></form>`,'codePage');
       reviewed.set($('pixString'),value);
+      liquidityCheck();
     } catch(err) { error(err); }
   }
   function pixRequest() {
     const code=$('pixString').value,value=$('pixAmount').value;
     if (reviewed.get($('pixString'))!==code) return error(Error('O código mudou após a conferência. Leia novamente.'));
+    if (liquidityOver()) return error(Error(liquidityShortage(liquidity('payPix'))));
     execute(async e=>{
       const cents=units(value,2);
       const repeat=await e.repeatPix(code);
@@ -492,8 +526,18 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field}
       }
     } catch (err) { if (err.name!=='AbortError') error(err); }
   }
+  // Paginação da lista de ofertas: 10 por página, preço crescente; as próprias ficam no topo.
+  const offerSize=10, offerPage={Compra:0,Venda:0};
+  let offerSide='Venda';
+  function offerGo(page) {
+    offerPage[offerSide]=Number.isInteger(page) && page>=0 ? page : 0;
+    if ($('offerList')) $('offerList').innerHTML=offersHtml($('offerList').dataset.side);
+  }
   function offersHtml(side) {
-    const other=engine?.mesh.offers().filter(o=>o.side===side).sort((a,b)=>a.price-b.price) || [];
+    offerSide=side;
+    const all=engine?.mesh.offers().filter(o=>o.side===side).sort((a,b)=>a.price-b.price || a.id.localeCompare(b.id)) || [];
+    const {page,items:other}=pageOf(all,offerPage[side],offerSize);
+    offerPage[side]=page;
     const own=engine?.state.offers.filter(o=>!o.closed && o.expires>Date.now()) || [];
     const offer = (o,mine)=>`<div class="market-order compact-order"><div class="compact-person">
       <b>${mine?'Minha oferta de '+o.side.toLowerCase():'Nó '+o.node.slice(0,12)}</b><small>${usdc(o.qty)}</small></div>
@@ -501,7 +545,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field}
       ${mine?btn('marketCancel|'+o.id,'Cancelar','market-outline'):btn(o.side==='Venda'?'receivePage|PIX':'selectMethod|PIX',o.side==='Venda'?'Receber PIX':'Pagar PIX','market-outline')}</div>`;
     const limit=engine?'<p>Seu limite atual por negociação é '+brl(pixLimit(engine.state,engine.me,engine.stats.get(engine.me)))+
       '</p>':'';
-    return limit+own.map(o=>offer(o,true)).join('')+(other.length ? other.map(o=>offer(o,false)).join(''):'<p>Sem ofertas disponíveis.</p>');
+    return limit+own.map(o=>offer(o,true)).join('')+(other.length ? other.map(o=>offer(o,false)).join(''):'<p>Sem ofertas disponíveis.</p>')+
+      pagination(page,all.length,offerSize,'offerGo');
   }
   function marketReview(side) {
     const qty=$('marketQty').value,unit=$('marketPrice').value;
@@ -514,7 +559,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field}
     },ok=>{if(ok){$('marketQty').form.reset();$('marketTotal').textContent=brl(0);toast('Oferta publicada.');}
       if ($('payError')) $('payError').textContent='';});
   }
-  return {start,end,leave,review,receivePage,receive,pendingHtml,offersHtml,pixAvailability,marketReview,
+  return {start,end,leave,review,receivePage,receive,pendingHtml,offersHtml,offerGo,pixAvailability,marketReview,
     engine:()=>engine,
     balance:async()=>balance(access.account.address),
     valuation(amount,lastPrice) {

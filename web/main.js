@@ -63,7 +63,7 @@ function ico(n) {
   return `<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[n] || paths.circle}</svg>`;
 }
 const movements = [];
-const payments = paymentUI({access,field,render:transferScreen,back:backTo,toast:toastVisual,ask:askVisual,movements,
+const payments = paymentUI({access,field,render:transferScreen,back:backTo,toast:toastVisual,ask:askVisual,movements,pagination:(...a)=>pagination(...a),
   refresh() {
     if ($('homeMovements')) {
       $('homeMovements').innerHTML=rows();
@@ -1214,6 +1214,7 @@ const actionsByName = {
   backMethod: () => selectMethod(method),
 
   statementGo: page => statementGo(Number(page)),
+  offerGo: page => payments.offerGo(Number(page)),
   shareMovement,
   revealWallet,
   closeToast: () => $('visualToast')?.remove(),

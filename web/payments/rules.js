@@ -32,6 +32,26 @@ export function candidates(offers, side, cents, blocked, now = Date.now()) {
     .sort((a,b) => a.price - b.price || a.id.localeCompare(b.id));
 }
 
+// Liquidez do mercado: maior valor em centavos que uma única oferta consegue atender
+// (as ofertas nunca são somadas). limit(o) devolve o teto em centavos daquele mediador.
+export function capacity(offers, side, blocked, limit = () => Infinity, now = Date.now()) {
+  let best = 0;
+  for (const o of offers) {
+    if (o.side !== side || o.expires <= now || blocked.has(o.node) || !valid(o.qty) || !valid(o.price)) continue;
+    const cents = Number(BigInt(o.qty) * BigInt(o.price) / 10000000000n);
+    best = Math.max(best, Math.min(cents, limit(o)));
+  }
+  return best;
+}
+// Página de uma lista: corrige páginas fora do intervalo e devolve só os itens daquela página.
+export function pageOf(list, page, size) {
+  const pages = Math.max(1, Math.ceil(list.length / size));
+  const current = Math.min(Math.max(0, Number.isInteger(page) ? page : 0), pages - 1);
+  return {page: current, pages, items: list.slice(current * size, current * size + size)};
+}
+export const liquidityShortage = max => max > 0
+  ? 'Valor acima da liquidez disponível no Mercado. Máximo por operação agora: ' + brl(max) + '.'
+  : 'Sem liquidez no Mercado para esta operação. Aguarde novas ofertas.';
 export function invoiceCode(o) {
   if (o.cents) return ['ZYPAY2',o.node,o.id,o.to,o.gross,o.expires,o.cents,o.price].join('.');
   return ['ZYPAY1', o.node, o.id, o.to, o.gross, o.expires].join('.');
