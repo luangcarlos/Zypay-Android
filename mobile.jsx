@@ -30,7 +30,12 @@ function navigation(page,ico) {
 }
 navigation(null);
 
-let port,reader;
+let port,reader,keystore=false;
+const failures={
+  locked:'Desbloqueie o Zypay para continuar.',
+  auth:'Autenticação do aparelho não confirmada.',
+  invalidated:'A chave protegida deste aparelho foi invalidada. Restaure a carteira pela cópia cifrada.'
+};
 const requests=new Map();
 function request(action,data='',timeout=120000) {
   return new Promise((ok,fail)=>{
@@ -58,10 +63,12 @@ window.addEventListener('message',e=>{
     requests.delete(m.id);
     clearTimeout(task.timer);
     if (m.ok) task.ok(m.value);
-    else task.fail(Error('Operação cancelada ou indisponível.'));
+    else task.fail(Object.assign(Error(failures[m.value]||'Operação cancelada ou indisponível.'),
+      {code:typeof m.value==='string'?m.value:'failed'}));
   };
-  request('capabilities').then(hasNfc=>{
-    if (!hasNfc) return;
+  request('capabilities').then(caps=>{
+    keystore=caps?.keystore===true;
+    if (caps?.nfc!==true) return;
     window.NDEFReader=class {
       scan({signal}) {return this.start('scan','',signal);}
       write(code,{signal}) {return this.start('write',code,signal);}
@@ -89,7 +96,22 @@ async function saveBackup(blob) {
     throw err;
   }
 }
-Object.defineProperty(window,'ZypayAndroid',{value:Object.freeze({navigation,saveBackup})});
+const base64=bytes=>{let s='';for(const b of bytes)s+=String.fromCharCode(b);return btoa(s);};
+const unbase64=text=>Uint8Array.from(atob(text),c=>c.charCodeAt(0));
+// Envelope AES-256-GCM em chave do Android Keystore (StrongBox quando houver), exigindo biometria forte
+// ou credencial do aparelho. O AAD (até 256 bytes) prende o envelope ao contexto, como o id da conta.
+const deviceKey=Object.freeze({
+  available:()=>keystore,
+  async seal(bytes,aad=new Uint8Array()) {
+    if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length>8192 || aad.length>256) throw TypeError('Dados inválidos.');
+    return unbase64(await request('seal',JSON.stringify({value:base64(bytes),aad:base64(aad)})));
+  },
+  async open(sealed,aad=new Uint8Array()) {
+    if (!(sealed instanceof Uint8Array) || sealed.length<29 || sealed.length>8221 || aad.length>256) throw TypeError('Dados inválidos.');
+    return unbase64(await request('open',JSON.stringify({value:base64(sealed),aad:base64(aad)})));
+  }
+});
+Object.defineProperty(window,'ZypayAndroid',{value:Object.freeze({navigation,saveBackup,deviceKey})});
 document.addEventListener('click',event=>{
   const a=event.target.closest('a[href]');
   if (!a) return;

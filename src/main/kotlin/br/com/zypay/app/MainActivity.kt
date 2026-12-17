@@ -14,9 +14,17 @@ import android.nfc.Tag
 import android.nfc.tech.Ndef
 import android.nfc.tech.NdefFormatable
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Base64
+import android.view.Gravity
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 import android.webkit.*
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -25,11 +33,12 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
 
-private const val ORIGIN="https://appassets.androidplatform.net"
-private const val START="$ORIGIN/mobile.html"
+private const val ORIGIN=Policy.ORIGIN
+private const val START=Policy.START
 private const val CAMERA=1
 private const val PICK=2
 private const val SAVE=3
+private const val UNLOCK=4
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
@@ -39,6 +48,11 @@ class MainActivity : Activity() {
     private var camera: PermissionRequest?=null
     private var picker: ValueCallback<Array<Uri>>?=null
     private val io=Executors.newSingleThreadExecutor()
+    private val vault=Executors.newSingleThreadExecutor()
+    private val guard by lazy { DeviceGuard(this,UNLOCK) }
+    private var shield: View?=null
+    private val lockState=LockMachine()
+    private val locked get()=lockState.locked
     private val adapter by lazy { NfcAdapter.getDefaultAdapter(this) }
     @Volatile private var tagJob: Pair<String,String>?=null
     private var saveId: String?=null
@@ -53,12 +67,16 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (android.os.Build.VERSION.SDK_INT>=31) runCatching { window.setHideOverlayWindows(true) }
         WebView.setWebContentsDebuggingEnabled(false)
+        val engine=WebView.getCurrentWebViewPackage()
+        if(!Policy.webViewSupported(engine?.versionName)) return outdated(engine?.packageName)
         val bundle=JSONObject(assets.open("zy-version.json").bufferedReader().use { it.readText() })
         inventory=bundle.getJSONObject("assets")
         release=bundle.getString("release")
-        check(release.matches(Regex("[a-f0-9]{64}")) && inventory.getString("p2p/release.json")==release)
+        check(Policy.isRelease(release) && inventory.getString("p2p/release.json")==release)
         web=WebView(this)
         web.filterTouchesWhenObscured=true
+        // Impede que serviços de preenchimento automático leiam senhas e chaves digitadas no WebView.
+        web.importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         web.setBackgroundColor(Color.rgb(247,246,252))
         if (android.os.Build.VERSION.SDK_INT>=35) {
             web.setOnApplyWindowInsetsListener { view,insets ->
@@ -89,25 +107,21 @@ class MainActivity : Activity() {
                 stopNfc()
             }
             override fun shouldOverrideUrlLoading(view:WebView,r:WebResourceRequest):Boolean =
-                r.url.toString()!=START || !r.isForMainFrame
+                !Policy.navigationAllowed(r.url.toString(),r.isForMainFrame)
             override fun shouldInterceptRequest(view:WebView,r:WebResourceRequest):WebResourceResponse? {
                 val url=r.url
-                if (url.scheme!="https") return denied()
-                if (url.host!="appassets.androidplatform.net") return if(r.isForMainFrame) denied() else null
-                val path=url.encodedPath?.removePrefix("/") ?: return denied()
-                if(url.authority!="appassets.androidplatform.net" || url.query!=null || r.method!="GET" ||
-                   (r.isForMainFrame && url.toString()!=START) || !inventory.has(path)) return denied()
+                val route=Policy.route(url.scheme,url.host,url.authority,url.encodedPath,url.query,r.method,
+                    r.isForMainFrame,url.toString()) { inventory.has(it) }
+                val path=when(route) {
+                    is Policy.Route.Asset -> route.path
+                    Policy.Route.Network -> return null
+                    Policy.Route.Deny -> return denied()
+                }
                 return runCatching {
                     val data=assets.open(path).use { it.readBytes() }
                     val hash=MessageDigest.getInstance("SHA-256").digest(data).joinToString(""){ "%02x".format(it) }
-                    check(hash==inventory.getString(path))
-                    val mime=when(path.substringAfterLast('.')) {
-                        "js","mjs" -> "application/javascript"
-                        "json","webmanifest" -> "application/json"
-                        "png" -> "image/png"
-                        "php","html" -> "text/html"
-                        else -> "application/octet-stream"
-                    }
+                    check(MessageDigest.isEqual(hash.toByteArray(),inventory.getString(path).toByteArray()))
+                    val mime=Policy.mime(path)
                     WebResourceResponse(mime,if(mime.startsWith("image/")) null else "UTF-8",200,"OK",
                         mapOf("X-Content-Type-Options" to "nosniff","Cache-Control" to "no-store",
                             "Content-Security-Policy" to "frame-ancestors 'none'; frame-src 'none'"),
@@ -122,22 +136,28 @@ class MainActivity : Activity() {
                     override fun onMessage(port:WebMessagePort,msg:WebMessage){
                         if (port!==channel || view.url!=START) return
                         val raw=msg.data?:return
-                        if(raw.length<=46000) runCatching { handle(JSONObject(raw)) }
+                        if(raw.length<=Policy.MAX_MESSAGE) runCatching { handle(JSONObject(raw)) }
                     }
                 })
                 view.postWebMessage(WebMessage("zy-native",arrayOf(pair[1])),Uri.parse(ORIGIN))
             }
+            // Uma falha do renderizador não derruba o aplicativo: a atividade é recriada e bloqueada.
+            override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
+                channel?.close();channel=null
+                if(view===web) recreate()
+                return true
+            }
         }
         web.webChromeClient=object:WebChromeClient(){
             override fun onPermissionRequest(r:PermissionRequest) {
-                if (r.origin.toString().trimEnd('/')!=ORIGIN || web.url!=START || camera!=null ||
+                if (locked || r.origin.toString().trimEnd('/')!=ORIGIN || web.url!=START || camera!=null ||
                     !r.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))) return r.deny()
                 if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) r.grant(r.resources)
                 else { camera=r;requestPermissions(arrayOf(Manifest.permission.CAMERA),CAMERA) }
             }
             override fun onPermissionRequestCanceled(r:PermissionRequest) { if(camera===r) camera=null }
             override fun onShowFileChooser(view:WebView,callback:ValueCallback<Array<Uri>>,params:FileChooserParams):Boolean {
-                if(view.url!=START || picker!=null) return false
+                if(locked || view.url!=START || picker!=null) return false
                 picker=callback
                 return try {
                     startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -147,8 +167,48 @@ class MainActivity : Activity() {
                 } catch(_:Exception){picker=null;false}
             }
         }
-        setContentView(web)
+        val root=FrameLayout(this)
+        root.addView(web)
+        shield=lockScreen().also { root.addView(it) }
+        setContentView(root)
         web.loadUrl(START)
+        if(!guard.secure) Toast.makeText(this,"Configure um bloqueio de tela no Android para proteger a carteira.",Toast.LENGTH_LONG).show()
+    }
+    private fun outdated(engine:String?) {
+        setContentView(message("Atualize o Android System WebView para usar o Zypay com segurança.","Atualizar") {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("market://details?id="+(engine?:"com.google.android.webview")))) }
+        })
+    }
+    private fun message(text:String,action:String,onClick:()->Unit)=LinearLayout(this).apply {
+        orientation=LinearLayout.VERTICAL
+        gravity=Gravity.CENTER
+        setBackgroundColor(Color.rgb(247,246,252))
+        setPadding(64,64,64,64)
+        filterTouchesWhenObscured=true
+        addView(TextView(this@MainActivity).apply { this.text=text;textSize=18f;gravity=Gravity.CENTER;setTextColor(Color.rgb(30,30,50)) })
+        addView(Button(this@MainActivity).apply { this.text=action;setOnClickListener { onClick() } })
+    }
+    private fun lockScreen()=message("Zypay bloqueado","Desbloquear") { unlock() }.apply {
+        visibility=View.GONE
+        isClickable=true
+    }
+    // Esconde a carteira e exige biometria forte ou a credencial do aparelho.
+    private fun lock() {
+        if(!lockState.onResume(guard.prompting,::web.isInitialized && guard.secure)) return
+        stopNfc()
+        camera?.deny();camera=null
+        web.visibility=View.INVISIBLE
+        shield?.visibility=View.VISIBLE
+        unlock()
+    }
+    private fun unlock() {
+        guard.authenticate("Desbloquear a carteira") { ok ->
+            if(ok && !isDestroyed) {
+                lockState.unlocked()
+                shield?.visibility=View.GONE
+                web.visibility=View.VISIBLE
+            }
+        }
     }
     private fun denied()=WebResourceResponse("text/plain","UTF-8",403,"Forbidden",emptyMap(),ByteArrayInputStream(byteArrayOf()))
     private fun tell(message:JSONObject) {
@@ -158,30 +218,23 @@ class MainActivity : Activity() {
         tell(JSONObject().put("id",id).put("ok",ok).put("value",value))
     private fun handle(msg:JSONObject) {
         val id=msg.getString("id")
-        if (id.length!=36 || runCatching { UUID.fromString(id).toString() }.getOrNull()!=id) return
+        if (!Policy.isUuid(id)) return
         val data=msg.optString("data")
         try {
-            when(val op=msg.getString("action")){
-                "capabilities" -> reply(id,true,adapter!=null)
+            val op=msg.getString("action")
+            if(locked && Policy.needsUnlocked(op)) return reply(id,false,"locked")
+            when(op){
+                "capabilities" -> reply(id,true,JSONObject().put("nfc",adapter!=null).put("keystore",guard.secure))
                 "external" -> {
-                    val repo="https://github.com/luangcarlos/Zypay"
-                    val tag="teste-"+release.take(12)
-                    val target=when(data) {
-                        "$ORIGIN/API.md" -> "$repo/blob/$tag/API.md"
-                        "$ORIGIN/downloads/Zypay.zip","$ORIGIN/downloads/Zypay-bootstrap.zip","$ORIGIN/downloads/Zypay-api.zip" ->
-                            "$repo/releases/download/$tag/"+data.substringAfterLast('/')
-                        repo,"$repo-Android",
-                        "https://www.gov.br/anpd/pt-br/assuntos/titular-de-dados",
-                        "https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709.htm" -> data
-                        else -> error("URL")
-                    }
-                    val uri=Uri.parse(target)
-                    startActivity(Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE))
+                    val target=requireNotNull(Policy.externalTarget(data,release))
+                    startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(target)).addCategory(Intent.CATEGORY_BROWSABLE))
                     reply(id,true)
                 }
+                "seal","open" -> keystore(id,op,JSONObject(data),true)
                 "save" -> {
-                    check(saveId==null && token.isEmpty() && data.toLong() in 64L..(65L*1024*1024))
-                    expected=data.toLong()
+                    val size=requireNotNull(Policy.backupSize(data))
+                    check(saveId==null && token.isEmpty())
+                    expected=size
                     saveId=id
                     startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         type="application/octet-stream";addCategory(Intent.CATEGORY_OPENABLE)
@@ -194,7 +247,7 @@ class MainActivity : Activity() {
                         if(op=="chunk"){
                             val bytes=Base64.decode(data.substringAfter(':'),Base64.NO_WRAP)
                             check(bytes.size in 1..32768 && bytes.size<=remaining)
-                            if(remaining==expected) check(String(bytes,0,15,Charsets.UTF_8)=="ZYPAY-BACKUP-2\n")
+                            if(remaining==expected) check(Policy.backupHeader(bytes))
                             output!!.write(bytes)
                             remaining-=bytes.size
                         } else {
@@ -208,7 +261,7 @@ class MainActivity : Activity() {
                 }
                 "scan","write" -> {
                     check(adapter?.isEnabled==true && tagJob==null)
-                    if(op=="write") check(data.length in 10..2048 && (data.startsWith("ZYPAY1") || data.startsWith("ZYPAY2")))
+                    if(op=="write") check(Policy.nfcPayload(data))
                     tagJob=id to data
                     adapter!!.enableReaderMode(this, { tag -> receivedTag(tag) },
                         NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or NfcAdapter.FLAG_READER_NFC_F or NfcAdapter.FLAG_READER_NFC_V,null)
@@ -221,6 +274,30 @@ class MainActivity : Activity() {
             if(saveId==id) saveId=null
             if(tagJob?.first==id) stopNfc()
             reply(id,false)
+        }
+    }
+    // Cifra ou decifra com a chave do Keystore. Se a autenticação expirou, pede biometria e tenta uma vez mais.
+    private fun keystore(id:String,op:String,args:JSONObject,retry:Boolean) {
+        val aad=Base64.decode(args.optString("aad"),Base64.NO_WRAP)
+        val value=Base64.decode(args.getString("value"),Base64.NO_WRAP)
+        vault.execute {
+            try {
+                val out=if(op=="seal") guard.seal(value,aad) else guard.open(value,aad)
+                try { reply(id,true,Base64.encodeToString(out,Base64.NO_WRAP)) } finally { if(op=="open") out.fill(0) }
+            } catch(_:NotAuthenticated) {
+                if(!retry) return@execute reply(id,false,"auth")
+                runOnUiThread {
+                    guard.authenticate(if(op=="seal") "Proteger a carteira" else "Usar a carteira") { ok ->
+                        if(ok) keystore(id,op,args,false) else reply(id,false,"auth")
+                    }
+                }
+            } catch(_:KeyInvalidated) {
+                reply(id,false,"invalidated")
+            } catch(_:Exception) {
+                reply(id,false)
+            } finally {
+                if(op=="seal") value.fill(0)
+            }
         }
     }
     private fun closeSave(){runCatching{output?.close()};output=null;token=""}
@@ -267,6 +344,8 @@ class MainActivity : Activity() {
     }
     override fun onActivityResult(code:Int,result:Int,data:Intent?) {
         super.onActivityResult(code,result,data)
+        if(guard.onActivityResult(code,result)) return
+        if(!::web.isInitialized) return
         val uri=data?.data?.takeIf { result==RESULT_OK && it.scheme=="content" && web.url==START }
         if(code==PICK){picker?.onReceiveValue(uri?.let { arrayOf(it) });picker=null}
         if(code==SAVE){
@@ -287,8 +366,22 @@ class MainActivity : Activity() {
         stopNfc()
         super.onPause()
     }
+    override fun onResume() {
+        super.onResume()
+        lock()
+    }
+    override fun onStart() {
+        super.onStart()
+        // Ao voltar do segundo plano: bloqueia após o prazo, ou pede de novo se ficou bloqueado.
+        lockState.onStart(SystemClock.elapsedRealtime(),guard.prompting)
+    }
+    override fun onStop() {
+        lockState.onStop(SystemClock.elapsedRealtime(),guard.prompting)
+        super.onStop()
+    }
     @Deprecated("Android back navigation")
     override fun onBackPressed(){
+        if(!::web.isInitialized || locked) return moveTaskToBack(true).let{}
         web.evaluateJavascript("""(()=>{const b=document.querySelector('dialog[open] [value="no"],#drawer [data-action="closeDrawer"],#screen .back');if(b){b.click();return true}return false})()"""){
             if(it!="true") moveTaskToBack(true)
         }
@@ -296,8 +389,10 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         picker?.onReceiveValue(null)
         channel?.close();channel=null
+        guard.cancel()
         io.execute {closeSave()};io.shutdown()
-        web.destroy()
+        vault.shutdown()
+        if(::web.isInitialized) web.destroy()
         super.onDestroy()
     }
 }

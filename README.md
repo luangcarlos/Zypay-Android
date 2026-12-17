@@ -10,6 +10,14 @@ O pacote de teste é `br.com.zypay.app.teste`. Use um Android 8 ou mais recente 
 
 O APK tem armazenamento separado do navegador. Antes de migrar, faça uma cópia cifrada e verifique a importação. Evite abrir simultaneamente a mesma identidade em dois dispositivos. Não desinstale o aplicativo para atualizar. Use o mesmo identificador, a mesma chave de assinatura Android e um código de versão crescente. A edição de teste não foi homologada para valores reais.
 
+## Segurança no aparelho
+
+- **Bloqueio do aplicativo.** Ao abrir e após 30 segundos em segundo plano, a carteira fica escondida até a biometria forte ou o PIN/padrão/senha do Android. Sem bloqueio de tela configurado, o aplicativo avisa e segue sem esse passo. Enquanto bloqueado, a ponte nativa recusa NFC, arquivos, câmera e links externos.
+- **Chave no Android Keystore.** `window.ZypayAndroid.deviceKey` oferece `seal(bytes,aad)` e `open(blob,aad)` com AES-256-GCM em chave não exportável do Keystore (StrongBox quando existe), exigindo autenticação do aparelho nos últimos 60 segundos. A chave é perdida se o bloqueio de tela for removido; por isso a cópia cifrada por senha continua sendo a forma de recuperação.
+- **WebView.** Exige Android System WebView 120 ou mais recente, recusa preenchimento automático, recria a tela se o renderizador falhar, serve só arquivos do inventário com SHA-256 e libera para a rede apenas sub-requisições HTTPS.
+- **Rede.** Só HTTPS e só autoridades certificadoras do sistema (certificados instalados pelo usuário não interceptam o tráfego).
+- **Tarefa.** `taskAffinity` vazio impede que outro aplicativo se insira na pilha do Zypay.
+
 ## Compilar
 
 Use Node.js 24, pnpm, JDK 17 ou 20, SDK Android 35, Build Tools 35.0.1 e Gradle Wrapper. Defina `JAVA_HOME` e `ANDROID_HOME`. No Windows use `gradlew.bat` no lugar de `./gradlew`.
@@ -20,7 +28,17 @@ pnpm install --frozen-lockfile --ignore-scripts
 node verify.mjs
 ```
 
-O Gradle usa a chave de depuração local para a variante de testes e desabilita a depuração do WebView. A verificação confere a assinatura Android, compara os arquivos internos ao manifesto e só então copia `Zypay.apk` para a raiz. Preserve a chave fora dos repositórios e use uma chave de distribuição própria para uma versão de produção. Um APK recompilado em outra máquina com uma chave diferente não atualiza o APK de testes já instalado.
+O Gradle usa a chave de depuração local para a variante de testes e desabilita a depuração do WebView. A variante de produção (`assembleRelease`, pacote `br.com.zypay.app`) usa R8 e só é assinada quando `ZY_KEYSTORE`, `ZY_KEYSTORE_PASSWORD`, `ZY_KEY_ALIAS` e `ZY_KEY_PASSWORD` estão definidas; `node verify.mjs --release` recusa um APK de produção assinado com a chave de depuração. A verificação também confere no manifesto compilado backup desligado, tráfego sem criptografia proibido, ausência de depuração e a lista fechada de permissões. A verificação confere a assinatura Android, compara os arquivos internos ao manifesto e só então copia `Zypay.apk` para a raiz. Preserve a chave fora dos repositórios e use uma chave de distribuição própria para uma versão de produção. Um APK recompilado em outra máquina com uma chave diferente não atualiza o APK de testes já instalado.
+
+## Testes
+
+```sh
+./gradlew --no-daemon testDebugUnitTest   # regras da ponte, rotas, bloqueio e envelope do Keystore
+pnpm exec playwright install chromium
+pnpm test                                 # ponte React ↔ Kotlin no Chromium com o lado nativo simulado
+```
+
+O GitHub Actions (`.github/workflows/android.yml`) valida o Gradle Wrapper, roda os testes, compila o APK de testes, executa `verify.mjs` e publica o APK como artefato. Em tags `v*` gera o APK de produção com os segredos `ZY_KEYSTORE_BASE64`, `ZY_KEYSTORE_PASSWORD`, `ZY_KEY_ALIAS` e `ZY_KEY_PASSWORD`.
 
 ## Atualizações
 
