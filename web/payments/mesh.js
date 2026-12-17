@@ -11,6 +11,7 @@ const protocol = 'zy-pay-1';
 export const send = (node, body) => sendPeer(node,{protocol,...body});
 export const connected = node => net.getState().onlinePeers.includes(node);
 const key = d => d.node + '/' + d.id;
+const offerLife = 900000;
 // Motivos conhecidos de recusa. Só o índice viaja; o texto vem desta lista,
 // nunca do outro aparelho. Versões anteriores ignoram o campo.
 const reasons = Object.freeze([
@@ -119,6 +120,11 @@ export class Mesh {
     this.previousPeers = peers;
     const own = this.e.state.offers.filter(o=>o.expires > now && !o.closed);
     if (this.e.unlocked() && own.length && await hasPaymentLink(this.e.account.id)) {
+      // A oferta vale enquanto o app está aberto e com o PIX conectado: o prazo de
+      // 15 min é renovado a cada minuto e só corre depois que o app sai do ar.
+      const renew=own.filter(o=>o.expires-now < offerLife-60000);
+      for (const offer of renew) offer.expires = now+offerLife;
+      if (renew.length) await this.e.save();
       for (const offer of own) await this.announce(offer);
     }
   }

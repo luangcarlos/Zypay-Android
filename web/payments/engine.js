@@ -946,11 +946,21 @@ export class Engine {
       await this.saveReputation();
     }
   }
+  // Os anúncios das ofertas valem 46 s na malha. Eles saem num ciclo próprio para
+  // não esperarem a conciliação das negociações, que pode passar disso quando
+  // há várias pendentes ou a Celo responde devagar, e a oferta sumiria do Mercado.
+  async heartbeat() {
+    if (this.syncing || !this.active() || this.broken) return;
+    this.syncing = true;
+    try { await this.mesh.sync(); }
+    catch {}
+    finally { this.syncing = false; }
+  }
   async tick() {
+    this.heartbeat();
     if (this.running || !this.active() || this.broken) return;
     this.running = true;
     try {
-      await this.mesh.sync();
       // Recebimentos PIX vencidos seguem por 24 h para captar um PIX pago tarde.
       const late=o=>o.kind==='receivePix' && !o.done && !o.failed && !o.archived && now()-o.expires<=lateWindow;
       for (const o of this.state.orders.filter(o=>pending(o) || late(o))) {
