@@ -413,7 +413,10 @@ export class Engine {
       base.remainder=await digest(charge.code);
     }
     check(expires>now() && connected(from),stale);
-    const d = {...base,pix:await digest(code),minimum:q.net};
+    // O pagador recota antes de assinar. Com um provedor fora, o gás vem do maior de
+    // dois em vez da mediana de três, e o custo sobe alguns centésimos. Aceitar até o
+    // dobro do custo da rede estimado aqui; no recebimento PIX o líquido é o bruto.
+    const d = {...base,pix:await digest(code),minimum:sell ? q.net : Math.max(2,q.net-q.cost)};
     const agreement = await signed(this.identity,d);
     const o = oldOrder || {id,kind,created:now(),expires};
     Object.assign(o,{peer:from,agreement,code,sender:sell,tag:await digest(d),maker:!normal,declaration:r.declaration,

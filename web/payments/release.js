@@ -59,6 +59,21 @@ const newer=new Set();
 export function compatible(id) {
   return peer(id) && !!pinned && (id===pinned || !!history?.slice(-16).includes(id) || newer.has(id));
 }
+// A outra parte já está numa versão publicada depois desta aba. Conferir no servidor
+// a versão nova, assinada e descendente desta, sem passar pelo cache do service
+// worker (o endereço com consulta não é atendido por ele). Falha não afeta esta aba.
+export async function learn(id) {
+  if (compatible(id) || !peer(id) || !pinned) return compatible(id);
+  try {
+    const fresh=file=>read(file+'?release='+id);
+    const raw=await fresh('p2p/release.json');
+    if (await hash(raw)!==id) return false;
+    const next=JSON.parse(new TextDecoder().decode(raw));
+    if (!Array.isArray(next.history) || !next.history.includes(pinned)) return false;
+    if (await verifyRelease(raw,fresh)===id) newer.add(id);
+  } catch {}
+  return compatible(id);
+}
 const dbName='Zypay2-Releases:'+base.pathname.toLowerCase();
 export function follows(anchor,id,parents) {
   return !anchor || (anchor.sequence===parents.length ? anchor.id===id :
