@@ -111,6 +111,10 @@ export async function rememberRelease(id) {
   check(id===pinned && history,invalid);
   await continuity(id,history,true);
 }
+// Número exibido ao usuário: o mesmo versionName do APK (1.0.<posição no histórico assinado>).
+export function releaseVersion() {
+  return pinned && history ? {name:'1.0.'+(history.length+1),id:pinned.slice(0,12)} : null;
+}
 export async function localRelease() {
   check(!rejected,invalid);
   if (!verification || Math.abs(Date.now()-started)>60000) {

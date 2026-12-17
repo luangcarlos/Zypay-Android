@@ -2,6 +2,7 @@ import './p2p/page.js';
 import {android} from './p2p/config.js';
 import {browserMode,installApp,startPWA} from './pwa/install.js';
 import {about} from './pwa/about.js';
+import {localRelease,releaseVersion} from './payments/release.js';
 import {apiSettings,configure} from './api/service.js';
 import {createBackup,restoreBackup} from './auth/backup.js';
 import { trustPanel } from './p2p/trust.js';
@@ -159,8 +160,22 @@ function openDrawer() {
     .map(t => `<button class="item" data-action="navigate|${t[0]}">${ico(t[1])}${t[0]}</button>`)
     .join(
       ''
-    )}<button class="item" id="themeSwitch" role="switch" aria-checked="${theme === 'dark'}" data-action="toggleTheme">${ico('moon')}Modo escuro<span class="switch"><i></i></span></button>${browserMode()?'<button class="item" data-action="installApp">'+ico('install')+'Instalar aplicativo</button>':''}<button class="item" data-action="navigate|Sobre o Zypay">${ico('info')}Sobre o Zypay</button><button class="item logout" data-action="logout">${ico('exit')}Sair da conta</button></aside>`;
+    )}<button class="item" id="themeSwitch" role="switch" aria-checked="${theme === 'dark'}" data-action="toggleTheme">${ico('moon')}Modo escuro<span class="switch"><i></i></span></button>${browserMode()?'<button class="item" data-action="installApp">'+ico('install')+'Instalar aplicativo</button>':''}<button class="item" data-action="navigate|Sobre o Zypay">${ico('info')}Sobre o Zypay</button><button class="item logout" data-action="logout">${ico('exit')}Sair da conta</button><small class="app-version" data-version></small></aside>`;
   document.body.append(el);
+  showVersion();
+}
+// Preenche os campos de versão com a versão assinada que esta aba conferiu.
+async function showVersion() {
+  let v = releaseVersion();
+  if (!v) {
+    try { await localRelease(); } catch { return; }
+    v = releaseVersion();
+  }
+  if (!v) return;
+  for (const el of document.querySelectorAll('[data-version]')) {
+    el.textContent = el.dataset.version === 'full' ? 'Versão ' + v.name + ' (' + v.id + ')' : 'v' + v.name;
+    el.title = 'Versão ' + v.name + ' · compilação ' + v.id;
+  }
 }
 function closeDrawer() {
   let d = $('drawer');
@@ -1028,6 +1043,7 @@ function navigate(page) {
   }
   if (page === 'Sobre o Zypay') {
     $('screen').innerHTML=about();
+    showVersion();
   }
   headerVisual();
   connectivityVisual();
