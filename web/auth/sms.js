@@ -1,5 +1,6 @@
 import { accessStore } from '../integrations/store.js';
 import { digest,encode } from '../payments/rules.js';
+import { readJSON } from '../payments/response.js';
 
 export function normalizePhone(raw) {
   let number=raw.trim().replace(/[\s()-]/g,'');
@@ -27,7 +28,7 @@ export async function sendToken(service,phone,action) {
     signal:AbortSignal.timeout(15000)
   });
   if (!r.ok) throw Error();
-  const response=await r.json();
+  const response=await readJSON(r,65536);
   if (!response.data || response.data.success===false || response.error || response.success===false) throw Error();
   let remaining=5;
   return async input=>{

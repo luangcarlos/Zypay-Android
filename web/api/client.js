@@ -5,6 +5,27 @@ const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).joi
 const b64=data=>btoa(String.fromCharCode(...new Uint8Array(data)));
 const un64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 const derive=(key,domain)=>crypto.subtle.digest('SHA-256',bytes(['Zypay/API/1',key,domain]));
+async function responseItem(r) {
+  const reader=r.body?.getReader();
+  const decoder=new TextDecoder('utf-8',{fatal:true});
+  let raw='',total=0;
+  if (!reader) throw Error('Servidor incompatível.');
+  try {
+    for (;;) {
+      const {done,value}=await reader.read();
+      if (done) break;
+      total+=value.byteLength;
+      if (total>32768) throw Error('Servidor incompatível.');
+      raw+=decoder.decode(value,{stream:true});
+    }
+    const result=JSON.parse(raw+decoder.decode());
+    if (result?.service!=='zy-api-1') throw Error('Servidor incompatível.');
+    return result.item;
+  } catch(e) {
+    reader.cancel().catch(()=>{});
+    throw e;
+  } finally {reader.releaseLock();}
+}
 export const generateKey=()=> 'zy2_'+hex(crypto.getRandomValues(new Uint8Array(32)));
 export function endpoint(raw) {
   const u=new URL(raw);
@@ -29,7 +50,11 @@ export async function channel(host,secret) {
       } finally {plain.fill(0);}
     },
     async open(type,{id,at,iv,box}) {
-      if (!Number.isSafeInteger(at)||Math.abs(Date.now()-at)>120000||typeof box!=='string'||box.length>22000)
+      const now=Date.now();
+      if (!Number.isSafeInteger(at)||at<now-120000||at>now+15000||
+          typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)||
+          typeof iv!=='string'||!/^[A-Za-z0-9+/]{16}$/.test(iv)||
+          typeof box!=='string'||box.length<24||box.length>22000)
         throw Error('Mensagem inválida ou expirada.');
       const plain=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:un64(iv),
         additionalData:aad(type,id,at)},key,un64(box)));
@@ -41,9 +66,7 @@ export async function channel(host,secret) {
         referrerPolicy:'no-referrer',redirect:'error',signal:AbortSignal.timeout(12000),
         headers:{'Content-Type':'application/json'},body:JSON.stringify({zyApi:1,cap,op,...data})});
       if (!r.ok) throw Error('API HTTP '+r.status);
-      const result=await r.json();
-      if (result?.service!=='zy-api-1') throw Error('Servidor incompatível.');
-      return result.item;
+      return responseItem(r);
     }
   };
 }

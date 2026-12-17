@@ -34,6 +34,7 @@ private const val SAVE=3
 class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var inventory: JSONObject
+    private lateinit var release: String
     private var channel: WebMessagePort?=null
     private var camera: PermissionRequest?=null
     private var picker: ValueCallback<Array<Uri>>?=null
@@ -50,9 +51,14 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (android.os.Build.VERSION.SDK_INT>=31) runCatching { window.setHideOverlayWindows(true) }
         WebView.setWebContentsDebuggingEnabled(false)
-        inventory=JSONObject(assets.open("zy-version.json").bufferedReader().use { it.readText() }).getJSONObject("assets")
+        val bundle=JSONObject(assets.open("zy-version.json").bufferedReader().use { it.readText() })
+        inventory=bundle.getJSONObject("assets")
+        release=bundle.getString("release")
+        check(release.matches(Regex("[a-f0-9]{64}")) && inventory.getString("p2p/release.json")==release)
         web=WebView(this)
+        web.filterTouchesWhenObscured=true
         web.setBackgroundColor(Color.rgb(247,246,252))
         if (android.os.Build.VERSION.SDK_INT>=35) {
             web.setOnApplyWindowInsetsListener { view,insets ->
@@ -75,6 +81,13 @@ class MainActivity : Activity() {
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false)
         web.webViewClient=object:WebViewClient(){
+            override fun onPageStarted(view:WebView,url:String,favicon:android.graphics.Bitmap?) {
+                channel?.close()
+                channel=null
+                camera?.deny()
+                camera=null
+                stopNfc()
+            }
             override fun shouldOverrideUrlLoading(view:WebView,r:WebResourceRequest):Boolean =
                 r.url.toString()!=START || !r.isForMainFrame
             override fun shouldInterceptRequest(view:WebView,r:WebResourceRequest):WebResourceResponse? {
@@ -82,7 +95,7 @@ class MainActivity : Activity() {
                 if (url.scheme!="https") return denied()
                 if (url.host!="appassets.androidplatform.net") return if(r.isForMainFrame) denied() else null
                 val path=url.encodedPath?.removePrefix("/") ?: return denied()
-                if(url.authority!="appassets.androidplatform.net" || r.method!="GET" ||
+                if(url.authority!="appassets.androidplatform.net" || url.query!=null || r.method!="GET" ||
                    (r.isForMainFrame && url.toString()!=START) || !inventory.has(path)) return denied()
                 return runCatching {
                     val data=assets.open(path).use { it.readBytes() }
@@ -145,15 +158,24 @@ class MainActivity : Activity() {
         tell(JSONObject().put("id",id).put("ok",ok).put("value",value))
     private fun handle(msg:JSONObject) {
         val id=msg.getString("id")
-        if (id.length!=36) return
+        if (id.length!=36 || runCatching { UUID.fromString(id).toString() }.getOrNull()!=id) return
         val data=msg.optString("data")
         try {
             when(val op=msg.getString("action")){
                 "capabilities" -> reply(id,true,adapter!=null)
                 "external" -> {
-                    val uri=Uri.parse(data)
-                    check(uri.scheme=="https" && uri.userInfo==null && uri.port==-1 &&
-                        uri.host in setOf("github.com","www.gov.br","www.planalto.gov.br"))
+                    val repo="https://github.com/luangcarlos/Zypay"
+                    val tag="teste-"+release.take(12)
+                    val target=when(data) {
+                        "$ORIGIN/API.md" -> "$repo/blob/$tag/API.md"
+                        "$ORIGIN/downloads/Zypay.zip","$ORIGIN/downloads/Zypay-bootstrap.zip","$ORIGIN/downloads/Zypay-api.zip" ->
+                            "$repo/releases/download/$tag/"+data.substringAfterLast('/')
+                        repo,"$repo-Android",
+                        "https://www.gov.br/anpd/pt-br/assuntos/titular-de-dados",
+                        "https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709.htm" -> data
+                        else -> error("URL")
+                    }
+                    val uri=Uri.parse(target)
                     startActivity(Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE))
                     reply(id,true)
                 }

@@ -78,7 +78,7 @@ export async function bank(owner, expected) {
         if (data.expirationDate) expires=Date.parse(data.expirationDate);
         value = data.finalValue ?? data.value ?? data.originalValue;
       }
-      check(value != null && units(value,2) === cents,'Valor do PIX ausente ou diferente do informado.');
+      check(exactCents(value) === cents,'Valor do PIX ausente ou diferente do informado.');
       check(expires===undefined || expires>Date.now(),'Código PIX vencido ou com validade inválida.');
       return expires;
     },
@@ -115,17 +115,19 @@ export async function bank(owner, expected) {
         await this.decode(code,cents);
         await commitApproval();
         const approved=await call('payment/approve',{correlationID});
-        check(approved.payment?.correlationID===correlationID && approved.payment.value===cents,unavailable);
+        check(approved.payment?.correlationID===correlationID && approved.payment.value===cents &&
+          (!approved.payment.qrCode || approved.payment.qrCode===code),unavailable);
         return correlationID;
       }
       const payment = await api('pay',{code,cents,order:correlationID});
       check(typeof payment.id === 'string' && payment.id.length > 0,unavailable);
       return payment.id;
     },
-    async paid(ref,cents) {
+    async paid(ref,cents,code) {
       if (w) {
         const {payment,transaction} = await call('payment/'+encodeURIComponent(ref));
         if (payment?.correlationID === ref && payment.value === cents &&
+          (!payment.qrCode || payment.qrCode===code) && (!payment.type || payment.type==='QR_CODE') &&
           payment.status === 'CONFIRMED' && transaction?.value === cents) return transaction.endToEndId;
       } else {
         const tx = await api('payment',{ref});

@@ -74,6 +74,7 @@ export class Bootstrap {
 
   stop() {
     this.node.sessions.clear();
+    this.node.earlyIce?.clear();
     clearTimeout(this.timer);
     this.controller?.abort();
     if (this.leave) fetch(this.url, { ...options(this.leave), keepalive: true }).catch(() => {});
@@ -85,6 +86,7 @@ export class Bootstrap {
 
   select(url) {
     this.node.sessions.clear();
+    this.node.earlyIce?.clear();
     for (const other of this.neighbors) this.checked.delete(other);
     this.neighbors.clear();
     this.nextDirectory=0;
@@ -98,6 +100,7 @@ export class Bootstrap {
     this.directoryDue = 0;
     this.bridge = null;
     this.grouped = false;
+    this.compact = false;
     this.roster = new Set();
     this.collecting = new Set();
     this.complete = false;
@@ -195,7 +198,15 @@ export class Bootstrap {
     return data;
   }
 
+  wake() {
+    if (!this.enabled || this.state!=='online' || !this.timer || this.lastWake>Date.now()-2000) return;
+    this.lastWake=Date.now();
+    clearTimeout(this.timer);
+    this.poll(this.controller.signal);
+  }
+
   async poll(signal) {
+    this.timer=null;
     const n = this.node, url = this.url;
     try {
       // Só divulgar um novo endereço como rota própria depois da confirmação do PHP.
@@ -203,7 +214,8 @@ export class Bootstrap {
       if (signal.aborted) return;
       const inboxOnly=this.complete && Date.now()<this.directoryDue;
       const data = await this.request(url, 'sync', {
-        card, acks: this.acks, messageAcks: this.messageAcks, after: this.after, since: this.since, inboxOnly
+        card, acks: this.acks, messageAcks: this.messageAcks, after: this.after,
+        since: this.since, inboxOnly, window:!this.after && !inboxOnly
       }, signal);
       if (signal.aborted) return;
       const messages = data.messages ?? [];
@@ -214,7 +226,7 @@ export class Bootstrap {
       const skipped=inboxOnly && data.inboxOnly===true;
       const first=!skipped && !this.after;
       let membershipChanged = !skipped && this.page(data);
-      if (!skipped) this.directoryDue=Date.now()+(this.roster.size>=512?7500:2700);
+      if (!skipped) this.directoryDue=Date.now()+(this.compact?14000:this.roster.size>=512?7500:2700);
       if (this.selected === url && !this.manual.includes(url)) {
         this.manual = [...this.manual.slice(-31), url];
         n.save('local', 'manual', this.manual);
@@ -235,7 +247,7 @@ export class Bootstrap {
       if (!skipped) await n.learn(data.peers);
       if (signal.aborted) return;
       if (first) {
-        this.grouped=Object.hasOwn(data,'bridge');
+        this.grouped=this.compact || Object.hasOwn(data,'bridge');
         const candidate=data.bridge;
         let next=null;
         if (candidate?.via===url && candidate.id!==n.id && typeof candidate.id==='string') {
@@ -274,10 +286,10 @@ export class Bootstrap {
         this.nextReturn = Date.now() + 15000;
         this.tryPreferred(signal).catch(() => {});
       } else if (Date.now() >= this.nextDirectory) this.discover(signal).catch(() => {});
-      const large = this.roster.size >= 512;
+      const large = this.compact || this.roster.size >= 512;
       const fast = n.messages.pending.size || n.sessions.negotiating() || (!this.complete && this.after);
       const interval = fast || n.negotiating() ? 900 : n.sessions.busyUntil>Date.now() ? 1000 :
-        large ? 8000 : 3000;
+        n.sessions.rows.size ? 3000 : large ? 8000 : 3000;
       this.timer = setTimeout(() => this.poll(signal), interval + Math.random() * (large ? 800 : 200));
     } catch (e) {
       if (signal.aborted) return;
@@ -299,6 +311,9 @@ export class Bootstrap {
 
   page(data) {
     checkPage(data, this.after);
+    if (data.compact===true && (this.after || data.next!==null || data.ids.length!==16 ||
+        data.peers.length!==16)) throw Error('Diretório inválido');
+    this.compact=data.compact===true;
     if (!this.after) this.cycleStart = data.serverTime;
     for (const id of data.ids) this.collecting.add(id);
     if (this.collecting.size > 16384) throw Error('Diretório excessivo');
@@ -310,7 +325,7 @@ export class Bootstrap {
     this.roster = roster;
     this.collecting = new Set();
     this.complete = true;
-    this.since = Math.max(0, this.cycleStart - 1000);
+    this.since = this.compact ? 0 : Math.max(0, this.cycleStart - 1000);
     return changed;
   }
 
@@ -344,6 +359,6 @@ function checkPage(data, after) {
   if (!Array.isArray(ids) || ids.length > 128 || !Array.isArray(peers) || peers.length > ids.length ||
       !Number.isSafeInteger(serverTime) || ids.some((id, i) => typeof id !== 'string' ||
         !/^[a-f0-9]{64}$/.test(id) || id <= (i ? ids[i - 1] : after)) ||
-      peers.some(peer => !ids.includes(peer?.id)) ||
+      new Set(peers.map(peer=>peer?.id)).size!==peers.length || peers.some(peer => !ids.includes(peer?.id)) ||
       (next !== null && (!ids.length || next !== ids.at(-1)))) throw Error('Página de diretório inválida');
 }

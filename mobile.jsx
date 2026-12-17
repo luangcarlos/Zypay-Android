@@ -42,7 +42,9 @@ function request(action,data='',timeout=120000) {
   });
 }
 window.addEventListener('message',e=>{
-  if (port || !e.isTrusted || e.data!=='zy-native' || e.ports.length!==1) return;
+  if (port || !e.isTrusted || e.source || window!==window.top ||
+      location.href!=='https://appassets.androidplatform.net/mobile.html' ||
+      e.data!=='zy-native' || e.ports.length!==1) return;
   port=e.ports[0];
   port.onmessage=({data})=>{
     const m=JSON.parse(data);
@@ -93,8 +95,6 @@ document.addEventListener('click',event=>{
   if (!a) return;
   event.preventDefault();
   const url=new URL(a.href);
-  if (url.origin===location.origin && /^\/downloads\/Zypay(?:-api|-bootstrap)?\.zip$/.test(url.pathname))
-    url.href='https://github.com/luangcarlos/Zypay/raw/refs/heads/main'+url.pathname;
-  if (url.protocol==='https:' && url.origin!==location.origin) request('external',url.href).catch(()=>{});
+  if (event.isTrusted && url.protocol==='https:') request('external',url.href).catch(()=>{});
 },true);
 await import('./main.js');

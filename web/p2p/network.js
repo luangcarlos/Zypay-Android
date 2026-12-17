@@ -27,6 +27,7 @@ export class Network {
     this.links = new Map();
     this.retry = new Map();
     this.waitingOffers = new Map();
+    this.earlyIce = new Map();
     this.seen = new Map();
     this.publish = publish;
     this.quality = new Quality(store.quality);
@@ -47,6 +48,7 @@ export class Network {
       this.messages.resume();
       this.quality.flush(this);
       for (const [key, until] of this.seen) if (until < now) this.seen.delete(key);
+      for (const [key,row] of this.earlyIce) if (row.until<=now || row.until>now+15000) this.earlyIce.delete(key);
       for (const [id, until] of this.retry) if (until < now) this.retry.delete(id);
       for (const link of this.links.values()) {
         if (link.ready) link.measure(now);
@@ -69,6 +71,7 @@ export class Network {
     this.quality.flush(this);
     this.closed = true;
     clearInterval(this.monitor);
+    this.earlyIce.clear();
     clearTimeout(this.timer);
     this.messages.close();
     this.bootstrap.stop();
@@ -182,6 +185,8 @@ export class Network {
       }
     } else if (action === 'wake') {
       if (this.bootstrap.enabled && this.bootstrap.state === 'offline') this.bootstrap.start();
+      else this.bootstrap.wake();
+      for (const link of this.links.values()) if (link.ready) link.measure(Date.now());
       this.reconcile();
       this.changed();
     }
@@ -312,7 +317,7 @@ export class Network {
     const members=new Set([...active,...this.links.keys()]);
     const {bridge}=this.bootstrap;
     const cross=bridge && members.delete(bridge);
-    const plan = targets(this.id, members);
+    const plan = targets(this.id, members, this.bootstrap.compact);
     const prefer=id=>{
       if (!plan.preferred.has(id) && plan.preferred.size >= MAX_LINKS) {
         const other = [...plan.preferred].at(-1);
@@ -414,8 +419,17 @@ export class Network {
     if (this.closed || !this.bootstrap.enabled || typeof ticket !== 'string' ||
         !/^[0-9a-f-]{36}$/.test(ticket) || typeof sdp !== 'string' || sdp.length > 23000) return;
     const link = this.links.get(id);
-    if (type === 'ice' && link?.ticket===ticket) {
-      link.addCandidates(sdp);
+    if (type === 'ice') {
+      if (link?.ticket===ticket) return link.addCandidates(sdp);
+      // Candidatos antes da oferta. Limites por origem, sessão, ticket e tempo.
+      if (link?.opened || this.quality.blocked(id) || sdp.length>16000 ||
+          (!this.earlyIce.has(id) && this.earlyIce.size>=16)) return;
+      let row=this.earlyIce.get(id);
+      if (!row || row.ticket!==ticket || row.until<=Date.now()) {
+        row={ticket,session:this.bootstrap.session,until:Date.now()+15000,batches:new Set()};
+        this.earlyIce.set(id,row);
+      }
+      if (row.batches.size<3) row.batches.add(sdp);
     } else if (type === 'answer' && link?.ticket===ticket) {
       await link.answer(sdp);
     } else if (type === 'offer') {
@@ -425,7 +439,16 @@ export class Network {
         link.drop(false);
       }
       const { preferred } = this.plan();
-      this.reserve(id, preferred, ticket)?.negotiate(sdp);
+      const next=this.reserve(id,preferred,ticket);
+      if (!next) return;
+      const row=this.earlyIce.get(id);
+      this.earlyIce.delete(id);
+      if (row?.ticket===ticket && row.session===this.bootstrap.session && row.until>Date.now()) {
+        for (const raw of row.batches) {
+          try {next.addCandidates(raw);} catch {next.violation();}
+        }
+      }
+      if (next.current()) next.negotiate(sdp);
     }
   }
 }

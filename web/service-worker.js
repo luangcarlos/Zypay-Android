@@ -1,4 +1,5 @@
-import {verifyRelease} from './payments/release.js';
+import {verifyRelease,checkUpgrade} from './payments/release.js';
+import {readBytes} from './payments/response.js';
 
 const root=self.registration.scope;
 const prefix='zypay-static:'+root+':';
@@ -11,7 +12,7 @@ const mime={php:'text/html',html:'text/html',js:'application/javascript',mjs:'ap
 async function download(path) {
   const r=await fetch(new URL(path,root),{cache:'no-store',credentials:'omit',redirect:'error'});
   if (r.status!==200) throw Error('Recurso indisponível.');
-  return r.arrayBuffer();
+  return readBytes(r,path.startsWith('pwa/client.bin?')?12582912:path.startsWith(manifest+'?')?65536:4194304);
 }
 async function verified(packed) {
   const assets=new Map();
@@ -22,6 +23,7 @@ async function verified(packed) {
     data=JSON.parse(new TextDecoder().decode(raw));
   }
   async function load(path) {
+    if (packed && (typeof data[path]!=='string' || data[path].length>5592408)) throw Error('Recurso indisponível.');
     const bytes=packed?Uint8Array.from(atob(data[path]),c=>c.charCodeAt(0)):await download(path+'?build='+build);
     const file=path.replace(/\.png\.bin$/,'.png');
     const type=mime[file.split('.').pop()];
@@ -33,7 +35,11 @@ async function verified(packed) {
     assets.set(root+file,new Response(bytes,{headers}));
     return bytes;
   }
-  if (await verifyRelease(await load(manifest),load)!==build) throw Error('Versão divergente.');
+  const raw=await load(manifest);
+  if (await verifyRelease(raw,load)!==build) throw Error('Versão divergente.');
+  const active=self.registration.active?.scriptURL;
+  const prior=active && new URL(active).searchParams.get('build');
+  await checkUpgrade(raw,build,/^[a-f0-9]{64}$/.test(prior)?prior:null);
   return assets;
 }
 self.addEventListener('install',event=>event.waitUntil((async()=>{
@@ -50,6 +56,15 @@ self.addEventListener('activate',event=>event.waitUntil((async()=>{
   await self.clients.claim();
 })()));
 
+let restoring;
+function repair() {
+  if (!restoring) restoring=verified(true).catch(()=>verified(false)).then(async files=>{
+    const cache=await caches.open(version);
+    await Promise.all([...files].map(([path,response])=>cache.put(path,response)));
+    return cache;
+  }).finally(()=>{restoring=null;});
+  return restoring;
+}
 self.addEventListener('fetch',event=>{
   const {request}=event;
   if (request.method!=='GET' || !request.url.startsWith(root)) return;
@@ -61,10 +76,9 @@ self.addEventListener('fetch',event=>{
   // Nunca misturar um módulo de outra edição com a aplicação em execução.
   event.respondWith(caches.match(root+path,{cacheName:version}).then(async cached=>{
     if (cached) return cached;
-    const files=await verified(true).catch(()=>verified(false));
-    const restored=files.get(root+path);
-    if (!restored) return new Response('',{status:404});
-    await (await caches.open(version)).put(root+path,restored.clone());
-    return restored;
+    const index=await caches.match(root+manifest,{cacheName:version});
+    if (index && path!==manifest && !Object.hasOwn((await index.json()).files,path))
+      return new Response('',{status:404});
+    return await (await repair()).match(root+path) || new Response('',{status:404});
   }));
 });

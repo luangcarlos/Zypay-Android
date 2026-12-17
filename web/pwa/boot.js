@@ -1,3 +1,5 @@
+import {readBytes} from '../payments/response.js';
+
 // O aplicativo importa seus módulos somente depois que o primeiro cache foi validado.
 // Em uma sessão já aberta, a nova versão aguarda o fechamento das abas anteriores.
 async function update() {
@@ -11,8 +13,7 @@ async function update() {
     const r=await fetch(new URL('p2p/release.json?update=1',base),
       {cache:'no-store',credentials:'omit',redirect:'error',signal:abort.signal});
     if (r.status!==200) return;
-    raw=await r.arrayBuffer();
-    if (raw.byteLength>65536) return;
+    raw=await readBytes(r,65536);
   } finally {clearTimeout(timer);}
   const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',raw));
   const id=Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');

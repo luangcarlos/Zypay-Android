@@ -147,19 +147,29 @@ export async function confirmed({from,to,gross,kind,probe,audit,node,client,id},
   const rpc=await mainnet();
   const head = bigint(await rpc('eth_blockNumber'));
   const receipts=[];
+  let firstNonce;
   const transfers=parts(to,net,fee(gross),tag,split?await digest(['Zypay2/probe',tag]):null,
     audit===1?await feeReference(id,[node,client],tag):tag);
   for (const [i,[dest,amount,ref]] of transfers.slice(0,steps).entries()) {
-    const receipt = await rpc('eth_getTransactionReceipt',hashes[i]);
+    const {tx,r:receipt}=await rpc.proof(hashes[i]);
     if (!receipt || head < bigint(receipt.blockNumber)+5n) return false;
+    const last=receipts.at(-1);
+    firstNonce??=bigint(tx.nonce);
+    check(bigint(tx.nonce)===firstNonce+BigInt(i) && (!last ||
+      bigint(receipt.blockNumber)>bigint(last.blockNumber) ||
+      (receipt.blockNumber===last.blockNumber && receipt.blockHash===last.blockHash &&
+       bigint(receipt.transactionIndex)>bigint(last.transactionIndex))),network);
     receipts.push(receipt);
-    const tx = await rpc('eth_getTransactionByHash',hashes[i]);
     check(tx?.hash === hashes[i] && tx.blockHash === receipt.blockHash && receipt.transactionHash === hashes[i] &&
       tx.to?.toLowerCase() === token && tx.from?.toLowerCase() === from.toLowerCase() &&
       tx.input === data(dest,amount,ref) && tx.feeCurrency?.toLowerCase() === adapter,
       'A transação não corresponde à cobrança.');
-    if (receipt.status === '0x0') throw new TransferReverted(i,count);
+    if (receipt.status === '0x0') {
+      if (!await rpc.finalized(receipts)) return false;
+      throw new TransferReverted(i,count);
+    }
     check(receipt.status === '0x1' && receipt.logs.some(l => !l.removed && l.address.toLowerCase() === token &&
+        l.topics.length===3 && hashValid(l.data) &&
         l.topics[0] === transferEvent && l.topics[1] === '0x'+padded(from) &&
         l.topics[2] === '0x'+padded(dest) && bigint(l.data) === BigInt(amount)),
       'A transação não corresponde à cobrança.');
@@ -171,14 +181,15 @@ export async function confirmed({from,to,gross,kind,probe,audit,node,client,id},
 export async function inspectFee(id,nodes,{hash,tag}) {
   check(hashValid(hash) && peer(tag));
   const rpc=await mainnet();
-  const [tx,r]=await Promise.all([rpc('eth_getTransactionByHash',hash),rpc('eth_getTransactionReceipt',hash)]);
+  const {tx,r}=await rpc.proof(hash);
+  if (!r) return;
   const ref=await feeReference(id,nodes,tag);
   check(tx?.hash===hash && r?.transactionHash===hash && tx.blockHash===r.blockHash && r.status==='0x1' &&
     tx.to?.toLowerCase()===token && address(tx.from) && tx.feeCurrency?.toLowerCase()===adapter &&
     /^0xa9059cbb[0-9a-f]{192}$/.test(tx.input));
   const amount=Number(bigint('0x'+tx.input.slice(74,138)));
   check(valid(amount) && valid((amount-1)*200+1) && tx.input===data(commissionAddress,amount,ref) &&
-    r.logs.some(l=>!l.removed && l.address.toLowerCase()===token && l.topics[0]===transferEvent &&
+    r.logs.some(l=>!l.removed && l.address.toLowerCase()===token && l.topics.length===3 && hashValid(l.data) && l.topics[0]===transferEvent &&
       l.topics[1]==='0x'+padded(tx.from) && l.topics[2]==='0x'+padded(commissionAddress) && bigint(l.data)===BigInt(amount)));
   if (!await rpc.finalized([r])) return;
   return {id,nodes,hash,volume:(amount-1)*200+1,checked:Date.now()};

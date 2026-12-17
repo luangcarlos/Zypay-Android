@@ -101,7 +101,9 @@ const SIGNAL = 'zy2-sdp-v1', MESSAGE = 'zy2-message-v1';
 async function packetKey(identity, peer, from, to, usage, purpose) {
   const remote = await crypto.subtle.importKey('spki', unb64(peer.dh), curve('ECDH'), false, []);
   const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: remote }, identity.secret, 256);
-  const shared = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+  let shared;
+  try {shared=await crypto.subtle.importKey('raw',bits,'HKDF',false,['deriveKey']);}
+  finally {new Uint8Array(bits).fill(0);}
   return crypto.subtle.deriveKey({
     name: 'HKDF', hash: 'SHA-256', salt: bytes(purpose), info: bytes([from, to])
   }, shared, { name: 'AES-GCM', length: 256 }, false, [usage]);
@@ -111,10 +113,13 @@ async function seal(identity, peer, message, purpose) {
   const from = identity.id, to = peer.id, at = Date.now();
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await packetKey(identity, peer, from, to, 'encrypt', purpose);
-  const cipher = await crypto.subtle.encrypt({
-    name: 'AES-GCM', iv, additionalData: bytes([from, to, at])
-  }, key, bytes(message));
-  return { from, to, at, iv: b64(iv), data: b64(cipher) };
+  const plain=bytes(message);
+  try {
+    const cipher = await crypto.subtle.encrypt({
+      name: 'AES-GCM', iv, additionalData: bytes([from, to, at])
+    }, key, plain);
+    return { from, to, at, iv: b64(iv), data: b64(cipher) };
+  } finally {plain.fill(0);}
 }
 
 async function open(identity, peer, { from, to, at, iv, data }, purpose) {
@@ -125,7 +130,12 @@ async function open(identity, peer, { from, to, at, iv, data }, purpose) {
   const plain = await crypto.subtle.decrypt({
     name: 'AES-GCM', iv: unb64(iv), additionalData: bytes([from, to, at])
   }, key, unb64(data));
-  return JSON.parse(new TextDecoder().decode(plain));
+  return decodePlain(plain);
+}
+
+function decodePlain(plain) {
+  try {return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(plain));}
+  finally {new Uint8Array(plain).fill(0);}
 }
 
 export const encryptSignal = (me, peer, body) => seal(me, peer, body, SIGNAL);
@@ -162,14 +172,17 @@ export async function sessionKeys(me,peer,pair,hello,reply) {
 }
 export async function sealSession(key,from,to,body) {
   const at=Date.now(),iv=crypto.getRandomValues(new Uint8Array(12));
-  const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:bytes([channel,from,to,at])},
-    key,bytes(body));
-  return {from,to,at,iv:b64(iv),data:sessionPrefix+b64(cipher)};
+  const plain=bytes(body);
+  try {
+    const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:bytes([channel,from,to,at])},
+      key,plain);
+    return {from,to,at,iv:b64(iv),data:sessionPrefix+b64(cipher)};
+  } finally {plain.fill(0);}
 }
 export async function openSession(key,{from,to,at,iv,data}) {
   if (!data.startsWith(sessionPrefix) || data.length>12288 || Math.abs(Date.now()-at)>30000)
     throw Error('Envelope de sessão inválido.');
   const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(iv),
     additionalData:bytes([channel,from,to,at])},key,unb64(data.slice(sessionPrefix.length)));
-  return JSON.parse(new TextDecoder().decode(plain));
+  return decodePlain(plain);
 }

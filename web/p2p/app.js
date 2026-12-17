@@ -4,6 +4,7 @@ import { endpoint } from './bootstrap.js';
 import { primary } from './config.js';
 import { trustedRoutes } from './trust.js';
 import { jsonPayload } from './messages.js';
+import { readJSON } from '../payments/response.js';
 
 import { signedRequest, advertise } from './protocol.js';
 
@@ -23,7 +24,7 @@ export async function asaasAvailable(saved,owner,signal) {
       headers:{'Content-Type':'application/json'},credentials:'omit',redirect:'error',
       cache:'no-store',referrerPolicy:'no-referrer',signal:signal?AbortSignal.any([signal,timeout]):timeout});
     if (!response.ok) return false;
-    const info=await response.json();
+    const info=await readJSON(response,4096);
     return info.service==='zypay2-p2p-v2' && info.endpoint===saved && info.probe===probe && info.asaas===true;
   } catch {signal?.throwIfAborted();return false;}
 }
@@ -241,6 +242,7 @@ document.addEventListener('freeze', suspend);
 window.addEventListener('pageshow', start);
 document.addEventListener('resume', start);
 window.addEventListener('online', () => command('wake'));
+navigator.connection?.addEventListener?.('change',()=>command('wake'));
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) { start(); command('wake'); }
 });

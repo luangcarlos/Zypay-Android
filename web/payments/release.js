@@ -1,4 +1,5 @@
 import { check,encode,hex,peer } from './rules.js';
+import {readBytes} from './response.js';
 
 const base=new URL('../',import.meta.url);
 const bytes=value=>Uint8Array.from(atob(value),c=>c.charCodeAt(0));
@@ -10,14 +11,17 @@ async function read(file) {
     const response=await fetch(new URL(file,base),{credentials:'omit',cache:'no-store',redirect:'error',
       referrerPolicy:'no-referrer',signal:AbortSignal.timeout(10000)});
     check(response.ok,invalid);
-    return await response.arrayBuffer();
+    return await readBytes(response,file==='p2p/release.json'?65536:4194304);
   } catch(err) {
     if (err instanceof TypeError || err.name==='TimeoutError') throw new Unavailable();
     throw err;
   }
 }
 export async function verifyRelease(raw,load=read) {
-  const {version,files,key,signature,history}=JSON.parse(new TextDecoder().decode(raw));
+  check(raw?.byteLength>0 && raw.byteLength<=65536,invalid);
+  const {version,files,key,signature,history}=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+  check(typeof key==='string' && key.length===124 && typeof signature==='string' && signature.length===88 &&
+    files && typeof files==='object' && !Array.isArray(files),invalid);
   const publicKey=await crypto.subtle.importKey('spki',bytes(key),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
   check(version===2 && Array.isArray(history) && history.every(peer) && new Set(history).size===history.length &&
     await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},publicKey,
@@ -34,7 +38,7 @@ export async function verifyRelease(raw,load=read) {
     'p2p/bootstrap.js','p2p/protocol.js','p2p/messages.js','p2p/store.js','p2p/config.js','p2p/topology.js',
     'payments/rules.js','payments/release.js','p2p/sessions.js','p2p/bootstrap.php','p2p/files.php']) check(peer(files[path]),invalid);
   const paths=Object.keys(files);
-  check(paths.length<=128 && paths.every(p=>/^(?:[\w-]+\/)*[\w.-]+\.(?:m?js|php|html|webmanifest|png)$/.test(p)),invalid);
+  check(paths.length<=128 && paths.every(p=>peer(files[p]) && /^(?:[\w-]+\/)*[\w.-]+\.(?:m?js|php|html|webmanifest|png)$/.test(p)),invalid);
   const queue=paths.filter(p=>p==='index.php' || !p.endsWith('.php'));
   await Promise.all(Array.from({length:5},async()=>{
     while (queue.length) {
@@ -75,6 +79,11 @@ async function continuity(id,parents,commit) {
       await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
     }
   } finally {db.close();}
+}
+export async function checkUpgrade(raw,build,active) {
+  const {history:parents}=JSON.parse(new TextDecoder().decode(raw));
+  check(!active || build===active || parents.includes(active),invalid);
+  await continuity(build,parents,false);
 }
 export async function rememberRelease(id) {
   check(id===pinned && history,invalid);

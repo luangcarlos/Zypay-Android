@@ -19,10 +19,11 @@ function fingerprint(method,r) {
   if (!r) return JSON.stringify(r);
   if (method==='eth_getBlockByNumber') return JSON.stringify([r.number,r.hash]);
   if (method==='eth_getTransactionByHash')
-    return JSON.stringify([r.hash,r.blockHash,r.to,r.from,r.input,r.feeCurrency]).toLowerCase();
+    return JSON.stringify([r.hash,r.blockHash,r.blockNumber,r.transactionIndex,r.to,r.from,r.input,r.feeCurrency,
+      r.nonce,r.value,r.chainId,r.type]).toLowerCase();
   if (method==='eth_getTransactionReceipt')
-    return JSON.stringify([r.transactionHash,r.blockHash,r.blockNumber,r.status,
-      r.logs?.map(l=>[!!l.removed,l.address,l.topics,l.data])]).toLowerCase();
+    return JSON.stringify([r.transactionHash,r.blockHash,r.blockNumber,r.transactionIndex,r.status,r.from,r.to,
+      r.logs?.map(l=>[!!l.removed,l.address,l.topics,l.data,l.blockHash,l.blockNumber,l.transactionHash,l.transactionIndex])]).toLowerCase();
   return JSON.stringify(r);
 }
 const variable=new Set(['eth_blockNumber','eth_gasPrice','eth_maxPriorityFeePerGas','eth_estimateGas']);
@@ -54,6 +55,30 @@ export async function mainnet() {
   const urls=endpoints.filter((_,i)=>results[i].value==='0xa4ec');
   check(urls.length>=2,'RPC fora da rede Celo ou sem dois servidores disponíveis.');
   const rpc=(method,...params)=>quorum(urls,method,...params);
+  // Um provedor só vota se entregou a transação e o recibo do mesmo pedido.
+  // Quóruns separados poderiam ter apenas uma origem em comum.
+  rpc.proof=async hash=>{
+    const pairs=await Promise.allSettled(urls.map(async url=>{
+      const [tx,r]=await Promise.all(['eth_getTransactionByHash','eth_getTransactionReceipt']
+        .map(method=>call(url,method,[hash])));
+      if (!r) return {key:'pending'};
+      check(tx?.hash===hash && r.transactionHash===hash && /^0x[a-f0-9]{64}$/.test(r.blockHash) &&
+        r.blockHash===tx.blockHash && r.blockNumber===tx.blockNumber && r.transactionIndex===tx.transactionIndex &&
+        [r.blockNumber,r.transactionIndex,tx.nonce].every(v=>typeof v==='string' && /^0x[0-9a-f]{1,16}$/.test(v)) &&
+        tx.from?.toLowerCase()===r.from?.toLowerCase() && tx.to?.toLowerCase()===r.to?.toLowerCase() &&
+        tx.value==='0x0' && tx.chainId==='0xa4ec' && tx.type==='0x7b' && Array.isArray(r.logs) &&
+        r.logs.every(l=>!l.removed && l.transactionHash===hash && l.blockHash===r.blockHash &&
+          l.blockNumber===r.blockNumber && l.transactionIndex===r.transactionIndex));
+      const key=JSON.stringify([fingerprint('eth_getTransactionByHash',tx),fingerprint('eth_getTransactionReceipt',r)]);
+      return {key,tx,r};
+    }));
+    const seen=new Set();
+    for (const p of pairs) if (p.status==='fulfilled') {
+      if (seen.has(p.value.key)) return p.value;
+      seen.add(p.value.key);
+    }
+    throw Error(unavailable);
+  };
   // Consultar o marco finalizado em cada provedor. Duas alturas podem diferir
   // durante a atualização. Cada provedor precisa atestar também o bloco exato.
   rpc.finalized=async receipts=>{

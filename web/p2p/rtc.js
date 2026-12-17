@@ -31,28 +31,35 @@ export class Link {
     const servers=iceServers(node.card?.via,node.cards.get(id)?.via);
     this.pc = new RTCPeerConnection({ iceServers:servers, bundlePolicy: 'max-bundle' });
     this.localCandidates = [];
+    this.localSeen = new Set();
+    this.replays = new Set();
     this.remoteCandidates = [];
     this.remoteSeen = new Set();
     this.pc.onicecandidate = ({candidate}) => {
-      if (!candidate || this.opened || !this.current() || this.localCandidates.length >= 32) return;
+      if (!candidate || this.opened || !this.current() || this.localSeen.size>=32 ||
+          this.localSeen.has(candidate.candidate)) return;
+      this.localSeen.add(candidate.candidate);
       this.localCandidates.push({candidate:candidate.candidate,sdpMid:candidate.sdpMid,
         sdpMLineIndex:candidate.sdpMLineIndex});
       this.scheduleCandidates();
     };
     this.deadline = Date.now() + (node.bootstrap.roster.size >= 512 ? 47000 : 36000);
-    this.pc.onconnectionstatechange = () => {
-      const state = this.pc.connectionState;
-      if (state === 'failed' || state === 'closed') this.drop();
-      if (state === 'disconnected') this.failedAt ||= Date.now();
-      if (state === 'connected') this.failedAt = 0;
+    this.pc.onconnectionstatechange = this.pc.oniceconnectionstatechange = () => {
+      if (!this.current()) return;
+      const states=[this.pc.connectionState,this.pc.iceConnectionState];
+      if (states.includes('failed') || states.includes('closed')) return this.drop();
+      if (states.includes('disconnected')) this.failedAt ||= Date.now();
+      else if (states.includes('connected') || states.includes('completed')) this.failedAt = 0;
       this.node.changed();
     };
+    this.pc.ondatachannel=event=>event.channel.close();
     // Identificador de canal negociado por ambos os lados. Nenhum canal adicional é aceito.
     const dc = this.dc = this.pc.createDataChannel('zy2', { negotiated: true, id: 0 });
     dc.onopen = () => {
       if (!this.current()) return;
       clearTimeout(this.retryOffer);
       clearTimeout(this.sendTimer);
+      this.stopReplays();
       this.opened = true;
       this.node.sessions.upgrade(id);
       this.node.retry.delete(id);
@@ -67,7 +74,7 @@ export class Link {
     this.creditTime = Date.now();
     dc.onmessage = e => {
       const now = Date.now();
-      this.credits = Math.min(128, this.credits + (now - this.creditTime) / 25);
+      this.credits = Math.min(128, this.credits + Math.max(0,now-this.creditTime) / 25);
       this.creditTime = now;
       if (typeof e.data !== 'string' || e.data.length > 48000 || --this.credits < 0 || this.pending >= 128) {
         this.violation();
@@ -83,6 +90,7 @@ export class Link {
           if (this.ping && this.ping === msg.token) {
             node.quality.sample(id, performance.now() - this.sentAt);
             this.ping = null;
+            this.missed = 0;
             node.changed();
           }
         } else return node.receive(this, msg);
@@ -99,8 +107,13 @@ export class Link {
   }
 
   measure(now) {
-    if (this.nextPing > now) return;
-    if (this.ping) this.node.quality.failure(this.id);
+    if (this.nextPing > now && this.nextPing-now<=15000) return;
+    // Após suspensão, verificar novamente antes de descartar um canal saudável.
+    if (this.ping && now-this.nextPing<10000 && now>=this.nextPing) {
+      this.node.quality.failure(this.id);
+      this.missed=(this.missed||0)+1;
+      if (this.missed>=3) return this.drop();
+    } else this.missed=0;
     this.nextPing = now + 15000;
     this.ping = crypto.randomUUID();
     this.sentAt = performance.now();
@@ -114,10 +127,25 @@ export class Link {
       if (!this.current() || this.opened) return;
       const batch=this.localCandidates.splice(0,12)
         .filter(c=>!this.description.sdp.includes('a='+c.candidate+'\r\n'));
-      if (batch.length) this.node.signal(this.id,{ticket:this.ticket,type:'ice',
-        sdp:JSON.stringify(batch)}).catch(()=>{});
+      if (batch.length) {
+        const packet={ticket:this.ticket,type:'ice',sdp:JSON.stringify(batch)};
+        const send=()=>this.node.signal(this.id,packet).catch(()=>{});
+        send();
+        const retry=setTimeout(()=>{
+          this.replays.delete(retry);
+          if (this.current() && !this.opened) send();
+        },4500+Math.random()*800);
+        this.replays.add(retry);
+      }
       if (this.localCandidates.length) this.scheduleCandidates();
     },180);
+  }
+
+  stopReplays() {
+    for (const timer of this.replays) clearTimeout(timer);
+    this.replays.clear();
+    this.localCandidates.length=0;
+    this.remoteCandidates.length=0;
   }
 
   addCandidates(raw) {
@@ -127,7 +155,7 @@ export class Link {
     for (const c of batch) {
       if (this.remoteSeen.size>=32) break;
       if (typeof c?.candidate!=='string' || !/^candidate:[\x20-\x7e]{1,1024}$/.test(c.candidate) ||
-          this.remoteSeen.has(c.candidate) || c.sdpMLineIndex!==0 ||
+          this.remoteSeen.has(c.candidate) || !(c.sdpMLineIndex===0 || c.sdpMLineIndex==null && c.sdpMid!=null) ||
           !(c.sdpMid===null || typeof c.sdpMid==='string' && c.sdpMid.length<=64)) continue;
       this.remoteSeen.add(c.candidate);
       this.remoteCandidates.push({candidate:c.candidate,sdpMid:c.sdpMid,sdpMLineIndex:0});
@@ -236,7 +264,9 @@ export class Link {
     clearTimeout(this.sendTimer);
     clearTimeout(this.retryOffer);
     this.pc.onicecandidate=null;
-    this.dc.onclose = this.dc.onerror = this.pc.onconnectionstatechange = null;
+    this.stopReplays();
+    this.pc.oniceconnectionstatechange=this.pc.ondatachannel=null;
+    this.dc.onmessage=this.dc.onopen=this.dc.onclose = this.dc.onerror = this.pc.onconnectionstatechange = null;
     this.dc.close();
     this.pc.close();
     if (retry) {

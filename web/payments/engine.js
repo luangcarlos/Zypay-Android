@@ -423,15 +423,17 @@ export class Engine {
       check((!d.certificate || o.peerLink) && this.canSettle(o) && !o.hashes && (!old(o) || o.kind==='receivePix' || action==='probe') &&
         valid(r.net) && r.net>=d.minimum && r.net<=d.gross);
       if (action==='ready') {
+        check(!o.pilot && !o.failed && !o.done && (o.kind==='receivePix' ? r.net===d.gross : r.net<=d.gross-fee(d.gross)));
         await this.checkTerms(o);
         const ballot=await collect(o.id,from,this.me,o.tag,this);
         const certificate=await certify(o.id,from,this.me,o.kind,r.ballot,ballot,o.tag);
         if (o.kind==='payPix') checkLimit(this.state,this.me,this.stats.get(this.me),d.cents,certificate);
-        o.authorization={ballots:[r.ballot,ballot],certificate};
+        o.authorization={ballots:[r.ballot,ballot],certificate,net:r.net};
         await this.save();
       }
       if (action==='probe') {
-        check(o.kind!=='zypay' && o.authorization && (!o.pilot || o.pilot===r.hashes[0]));
+        check(o.kind!=='zypay' && o.authorization && (!o.pilot || o.pilot===r.hashes[0]) &&
+          (o.authorization.net===undefined || o.authorization.net===r.net));
         if (!await celo.confirmed(d,o.tag,r.net,r.hashes,1)) return {};
         o.pilot=r.hashes[0];
         await this.save();
@@ -453,6 +455,12 @@ export class Engine {
     check(action==='confirm' && valid(r.net) && r.net>=d.minimum &&
       (o.kind==='receivePix' ? r.net===d.gross : r.net<=d.gross-fee(d.gross)));
     if (!o.hashes) {
+      if (d.audit===1) {
+        await this.checkTerms(o);
+        check(o.peerLink && o.authorization && !o.failed && !o.done &&
+          (o.authorization.net===undefined || o.authorization.net===r.net));
+        checkCertificate(o.authorization);
+      }
       check(!(d.probe || o.authorization && o.kind!=='zypay') || o.pilot && o.pilot===r.hashes[0] && r.hashes.length===3);
       if (!await celo.confirmed(d,o.tag,r.net,r.hashes)) return {};
       Object.assign(o,{hashes:r.hashes,net:r.net,readyPix:o.kind==='payPix'});
@@ -580,18 +588,27 @@ export class Engine {
     check(permit===this.payouts.get(o.id) && now()<permit.until && await digest(o.code)===d.pix);
     check(!this.state.orders.some(item=>item!==o && item.paying && item.agreement?.data.pix===d.pix && !item.end),
       'Já existe um PIX sem resposta para este código. Confira o extrato.');
-    this.payouts.delete(o.id);
+    const verifyPermit=async()=>{
+      await this.guard();
+      await bank(this.account.id,o.binding);
+      this.assert();
+      check(permit===this.payouts.get(o.id) && permit.until>now() && permit.tag===o.tag &&
+        permit.hashes===o.hashes.join() && this.canSettle(o) && !o.failed && !o.done);
+    };
+    await verifyPermit();
     o.queuedPix=false;
     o.paying = true;
     await this.save();
-    this.assert();
-    o.payout = await p.pay(o.code,d.cents,o.id,async()=>{
-      this.assert();
-      check(!o.approving && await digest(o.code)===d.pix && permit.until>now());
-      o.approving=true;
-      await this.save();
-      this.assert();
-    });
+    try {
+      await verifyPermit();
+      o.payout = await p.pay(o.code,d.cents,o.id,async()=>{
+        await verifyPermit();
+        check(!o.approving && await digest(o.code)===d.pix);
+        o.approving=true;
+        await this.save();
+        await verifyPermit();
+      });
+    } finally {this.payouts.delete(o.id);}
     await this.save();
     await this.settle(o);
   }
@@ -684,7 +701,7 @@ export class Engine {
     if (o.readyPix && !o.end && (o.payout || o.paying)) {
       const p = await bank(this.account.id,o.binding);
       const ref = o.payout || (p.id==='woovi' && o.id);
-      const end = ref && await p.paid(ref,d.cents);
+      const end = ref && await p.paid(ref,d.cents,o.code);
       if (end) {
         this.checkPixReceipt(o,end);
         o.end = end;
