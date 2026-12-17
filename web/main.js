@@ -1006,10 +1006,11 @@ function balanceVisual() {
 // cifrado no IndexedDB da conta); continua visível só até sair da tela ou
 // tocar em "Apagar notificações". Ordens em andamento ficam em "Em andamento".
 const NOTES_MAX = 2000;
-const noteId = t => t[5]?.id;
+const noteId = t => t[5]?.id && (t[4] === 'expired' ? t[5].id + ':expired' : t[5].id);
 function noteList() {
   if (!notesCleared || notesOwner !== access.account?.id) return [];
-  return movements.filter(t => t[4] !== 'pending' && noteId(t) && !notesCleared.has(noteId(t)));
+  return [...movements.filter(t => t[4] !== 'pending'), ...payments.expiredNotes()]
+    .filter(t => noteId(t) && !notesCleared.has(noteId(t)));
 }
 function notesLoad() {
   const owner = access.account;
@@ -1035,7 +1036,7 @@ function notesSave(ids) {
 // Mediador (o.maker): a negociação do Mercado aparece com destaque e, se acabou de
 // ser concluída com o app aberto, também gera um aviso na tela.
 function noteView(t) {
-  if (!t[5]?.maker) return t;
+  if (!t[5]?.maker || t[4] === 'expired') return t;
   const what = t[4] === 'failed' ? 'Negociação com falha' : 'Negociação concluída';
   return ['Mercado · ' + what, t[0].split(' · ')[0] + ' · ' + t[1], t[2], t[3], t[4], t[5]];
 }
@@ -1113,7 +1114,7 @@ function navigate(page) {
   }
   if (page === 'Notificações') {
     notesShown = [];
-    $('screen').innerHTML = '<h2>Notificações</h2><div id="pendingOrders">'+payments.pendingHtml()+'</div><section class="panel" id="notesList"></section>';
+    $('screen').innerHTML = '<h2>Notificações</h2><div id="pendingOrders" data-live="1">'+payments.pendingHtml(true)+'</div><section class="panel" id="notesList"></section>';
     notesRender();
   }
   if (page === 'Sobre o Zypay') {
@@ -1138,6 +1139,7 @@ function transactionStatus(t) {
     done: ['Concluído', 'check'],
     pending: ['Pendente', 'clock'],
     failed: ['Falhou', 'close'],
+    expired: ['Prazo encerrado', 'clock'],
     cancelled: ['Cancelado', 'ban'],
     reversed: ['Estornado', 'undo']
   };
