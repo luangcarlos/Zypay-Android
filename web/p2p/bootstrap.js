@@ -21,6 +21,10 @@ export function endpoint(value) {
   } catch { return null; }
 }
 
+// Intervalo de sincronização de um nó com 3 canais WebRTC prontos e nada pendente.
+// Mensagens e ofertas para ele chegam pela malha ou acordam a consulta pela campainha.
+export const QUIET_MS = 30000;
+
 const options = body => ({
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
   credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer'
@@ -162,9 +166,14 @@ export class Bootstrap {
   }
 
   // Nunca enviar identidade, anúncios nem mensagens para um simples endereço recebido.
+  // Vizinhos do servidor, bootstraps divulgados já verificados e candidatos em sondagem.
+  federation(url) {
+    return this.neighbors.has(url) || !!this.node.federated?.has(url) || !!this.node.candidates?.has(url);
+  }
+
   async probe(url) {
     const federated=url!==this.selected && !trustedEndpoint(url,this.manual);
-    if (federated && !this.neighbors.has(url)) throw Error('Origem não autorizada');
+    if (federated && !this.federation(url)) throw Error('Origem não autorizada');
     if ((this.checked.get(url) || 0) > Date.now()) return;
     if (!this.probes.has(url)) {
       const probe = crypto.randomUUID();
@@ -175,7 +184,7 @@ export class Bootstrap {
           throw Error('Serviço de bootstrap inválido');
         }
         if (federated && (data.challenge!==challenge || data.commission!==commissionAddress ||
-            data.release!==await localRelease() || this.session!==session || !this.neighbors.has(url)))
+            data.release!==await localRelease() || this.session!==session || !this.federation(url)))
           throw Error('Bootstrap incompatível');
         this.checked.set(url, Date.now() + 300000);
         this.node.validated(url);
@@ -282,15 +291,16 @@ export class Bootstrap {
         this.messageAcks.push(item.token);
       }
       n.reconcile();
+      const quiet = n.quiet();
       if (url !== this.preferred && Date.now() >= this.nextReturn) {
-        this.nextReturn = Date.now() + 15000;
+        this.nextReturn = Date.now() + (quiet ? 120000 : 15000);
         this.tryPreferred(signal).catch(() => {});
       } else if (Date.now() >= this.nextDirectory) this.discover(signal).catch(() => {});
       const large = this.compact || this.roster.size >= 512;
       const fast = n.messages.pending.size || n.sessions.negotiating() || (!this.complete && this.after);
       const interval = fast || n.negotiating() ? 900 : n.sessions.busyUntil>Date.now() ? 1000 :
-        n.sessions.rows.size ? 3000 : large ? 8000 : 3000;
-      this.timer = setTimeout(() => this.poll(signal), interval + Math.random() * (large ? 800 : 200));
+        n.sessions.rows.size ? 3000 : quiet ? QUIET_MS : large ? 8000 : 3000;
+      this.timer = setTimeout(() => this.poll(signal), interval + Math.random() * (quiet ? 3000 : large ? 800 : 200));
     } catch (e) {
       if (signal.aborted) return;
       this.state = 'offline';
@@ -346,9 +356,16 @@ export class Bootstrap {
     if (!others.length) return;
     const url = others[this.directoryIndex++ % others.length];
     const after = this.cursors.get(url) || '';
-    const data = await this.request(url, 'directory', { after }, signal);
+    let data;
+    try {
+      data = await this.request(url, 'directory', { after }, signal);
+      checkPage(data, after);
+    } catch (e) {
+      if (!signal.aborted) this.node.bootFailed?.(url);
+      throw e;
+    }
     if (signal.aborted) return;
-    checkPage(data, after);
+    this.node.bootWorked?.(url);
     this.cursors.set(url, data.next);
     await this.node.learn(data.peers);
   }

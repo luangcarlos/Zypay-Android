@@ -131,8 +131,12 @@ export class Sessions {
       row.remote = body.sid;
       row.keys = keys;
       row.until = now + LEASE;
-      if (body.boot) n.rememberBoot(body.boot);
-      if (body.card) await n.learn([body.card]);
+      // Dados vindos do par, não do bootstrap: sem atestação e com as cotas da sessão.
+      row.id ??= id;
+      row.current ??= () => this.rows.get(id) === row;
+      row.violation ??= () => n.quality.violation(id);
+      if (body.boot) n.rememberBoot(body.boot, row);
+      if (body.card) await n.learn([body.card], row, false);
     }
     if (!wasReady && this.ready(id)) n.log('Sessão cifrada via bootstrap confirmada com ' + id.slice(0,12) + '.');
   }

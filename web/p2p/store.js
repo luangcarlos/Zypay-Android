@@ -48,6 +48,10 @@ export async function openStore() {
     result(tx.objectStore('outbox').getAll()), result(tx.objectStore('receipts').getAll()),
     result(local.get('outboxKey')), result(local.get('verified')),result(tx.objectStore('nodes').count())
   ]);
+  const [ages, anchors, federated] = await Promise.all(['ages', 'anchors', 'federated'].map(key => {
+    const read = db.transaction('local').objectStore('local').get(key);
+    return result(read);
+  }));
   const identity = saved || await newIdentity(!publicPage);
   const upgrade = saved && !Number.isInteger(saved.work);
   if (upgrade) identity.work = await identityWork(identity.id);
@@ -56,5 +60,5 @@ export async function openStore() {
   if (!key) await put('local', 'outboxKey', outboxKey);
   const storedNode=id=>result(db.transaction('nodes').objectStore('nodes').get(id));
   return { identity, nodes, nodeCount,storedNode, boots, logs: logs || [], preferred, recent, manual, quality, outbox,
-    outboxKey, receipts, verified, put, close: () => db.close() };
+    outboxKey, receipts, verified, ages, anchors, federated, put, close: () => db.close() };
 }

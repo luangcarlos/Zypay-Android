@@ -1,0 +1,131 @@
+package br.com.zypay.app
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PolicyTest {
+    private val release = "a".repeat(64)
+    private val known = setOf("mobile.html", "android.js", "p2p/release.json", "auth/wallet.js")
+    private fun route(url: String, method: String = "GET", main: Boolean = false): Policy.Route {
+        val u = java.net.URI(url)
+        return Policy.route(u.scheme, u.host, u.rawAuthority, u.rawPath, u.rawQuery, method, main, url) { it in known }
+    }
+
+    @Test fun servesOnlyKnownAssets() {
+        assertEquals(Policy.Route.Asset("android.js"), route("${Policy.ORIGIN}/android.js"))
+        assertEquals(Policy.Route.Asset("mobile.html"), route(Policy.START, main = true))
+        assertEquals(Policy.Route.Deny, route("${Policy.ORIGIN}/index.php"))
+        assertEquals(Policy.Route.Deny, route("${Policy.ORIGIN}/p2p/../auth/wallet.js"))
+        assertEquals(Policy.Route.Deny, route("${Policy.ORIGIN}/auth%2Fwallet.js"))
+        assertEquals(Policy.Route.Deny, route("${Policy.ORIGIN}/android.js?x=1"))
+        assertEquals(Policy.Route.Deny, route("${Policy.ORIGIN}/android.js", method = "POST"))
+        assertEquals(Policy.Route.Deny, route("${Policy.ORIGIN}/android.js", main = true))
+        assertEquals(Policy.Route.Deny, route("https://${Policy.HOST}:444/android.js"))
+        assertEquals(Policy.Route.Deny, route("https://user@${Policy.HOST}/android.js"))
+        assertEquals(Policy.Route.Deny, route("${Policy.ORIGIN}/"))
+    }
+
+    @Test fun networkOnlyForHttpsSubresources() {
+        assertEquals(Policy.Route.Network, route("https://app.zypay.com.br/p2p/bootstrap.php", "POST"))
+        assertEquals(Policy.Route.Network, route("https://forno.celo.org/", "POST"))
+        assertEquals(Policy.Route.Deny, route("http://app.zypay.com.br/p2p/bootstrap.php"))
+        assertEquals(Policy.Route.Deny, route("https://evil.example/", main = true))
+        assertEquals(Policy.Route.Deny, route("https://evil.example/", "PUT"))
+        assertEquals(Policy.Route.Deny, route("https://evil.example/", "DELETE"))
+    }
+
+    @Test fun navigationOnlyToStart() {
+        assertTrue(Policy.navigationAllowed(Policy.START, true))
+        assertFalse(Policy.navigationAllowed(Policy.START, false))
+        assertFalse(Policy.navigationAllowed("https://evil.example/", true))
+        assertFalse(Policy.navigationAllowed("${Policy.START}#x", true))
+    }
+
+    @Test fun externalLinksAreAllowListed() {
+        assertEquals("https://github.com/luangcarlos/Zypay/blob/teste-aaaaaaaaaaaa/API.md",
+            Policy.externalTarget("${Policy.ORIGIN}/API.md", release))
+        assertEquals("https://github.com/luangcarlos/Zypay/releases/download/teste-aaaaaaaaaaaa/Zypay.zip",
+            Policy.externalTarget("${Policy.ORIGIN}/downloads/Zypay.zip", release))
+        assertEquals("https://github.com/luangcarlos/Zypay-Android",
+            Policy.externalTarget("https://github.com/luangcarlos/Zypay-Android", release))
+        assertNull(Policy.externalTarget("https://github.com/luangcarlos/Zypay/../evil", release))
+        assertNull(Policy.externalTarget("intent://scan#Intent;end", release))
+        assertNull(Policy.externalTarget("javascript:alert(1)", release))
+        assertNull(Policy.externalTarget("${Policy.ORIGIN}/API.md", "xyz"))
+    }
+
+    @Test fun identifiers() {
+        assertTrue(Policy.isUuid("123e4567-e89b-42d3-a456-426614174000"))
+        assertFalse(Policy.isUuid("123E4567-E89B-42D3-A456-426614174000"))
+        assertFalse(Policy.isUuid("1-2-3-4-5"))
+        assertFalse(Policy.isUuid(null))
+        assertTrue(Policy.isRelease(release))
+        assertFalse(Policy.isRelease("A".repeat(64)))
+    }
+
+    @Test fun backupAndNfcLimits() {
+        assertEquals(64L, Policy.backupSize("64"))
+        assertNull(Policy.backupSize("63"))
+        assertNull(Policy.backupSize((65L * 1024 * 1024 + 1).toString()))
+        assertNull(Policy.backupSize("abc"))
+        assertTrue(Policy.backupHeader("ZYPAY-BACKUP-2\nresto".toByteArray()))
+        assertFalse(Policy.backupHeader("ZYPAY".toByteArray()))
+        assertFalse(Policy.backupHeader("ZYPAY-BACKUP-1\nresto".toByteArray()))
+        assertTrue(Policy.nfcPayload("ZYPAY2abcdef"))
+        assertFalse(Policy.nfcPayload("ZYPAY2"))
+        assertFalse(Policy.nfcPayload("https://x.y/abcdef"))
+        assertFalse(Policy.nfcPayload("ZYPAY1" + "x".repeat(2048)))
+    }
+
+    @Test fun lockRules() {
+        assertFalse(Policy.lockDue(0, 100_000))
+        assertFalse(Policy.lockDue(10_000, 39_999))
+        assertTrue(Policy.lockDue(10_000, 40_000))
+        assertTrue(Policy.lockDue(50_000, 10_000)) // relógio voltou (reinício): bloqueia
+        for (action in listOf("save", "scan", "write", "external", "unknown")) assertTrue(action, Policy.needsUnlocked(action))
+        for (action in listOf("capabilities", "cancelNfc", "chunk", "finish", "cancel", "seal", "open"))
+            assertFalse(action, Policy.needsUnlocked(action))
+    }
+
+    @Test fun webViewVersion() {
+        assertEquals(131, Policy.webViewMajor("131.0.6778.39"))
+        assertEquals(0, Policy.webViewMajor(null))
+        assertEquals(0, Policy.webViewMajor("abc"))
+        assertTrue(Policy.webViewSupported("120.0.0.0"))
+        assertFalse(Policy.webViewSupported("119.0.6045.193"))
+        assertFalse(Policy.webViewSupported(""))
+    }
+
+    @Test fun sealedEnvelope() {
+        val iv = ByteArray(12) { it.toByte() }
+        val ct = ByteArray(32) { (it + 100).toByte() }
+        val blob = Policy.packSealed(iv, ct)
+        assertEquals(1 + 12 + 32, blob.size)
+        val (iv2, ct2) = Policy.unpackSealed(blob)!!
+        assertArrayEquals(iv, iv2)
+        assertArrayEquals(ct, ct2)
+        assertNull(Policy.unpackSealed(blob.copyOf(28)))
+        assertNull(Policy.unpackSealed(byteArrayOf(2) + blob.copyOfRange(1, blob.size)))
+        assertNull(Policy.unpackSealed(ByteArray(Policy.MAX_SEALED_INPUT + 30) { 1 }))
+    }
+
+    @Test fun mimeTypes() {
+        assertEquals("application/javascript", Policy.mime("p2p/app.js"))
+        assertEquals("text/html", Policy.mime("mobile.html"))
+        assertEquals("text/plain", Policy.mime("licenses/react.txt"))
+        assertEquals("application/octet-stream", Policy.mime("x.bin"))
+    }
+
+    @Test fun sessionFlag() {
+        assertEquals(true, Policy.session("on"))
+        assertEquals(false, Policy.session("off"))
+        assertNull(Policy.session(""))
+        assertNull(Policy.session("ON"))
+        assertFalse("encerrar a sessão funciona bloqueado", Policy.needsUnlocked("session"))
+        assertTrue(Policy.WAKE_LIMIT_MS in 1L..(6 * 60 * 60 * 1000L))
+    }
+}

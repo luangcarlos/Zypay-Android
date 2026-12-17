@@ -10,18 +10,60 @@ const sign = async (identity, data) => b64(await crypto.subtle.sign(signAlgo, id
 const digest = async key => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', unb64(key))),
   b => b.toString(16).padStart(2, '0')).join('');
 
-// Custo único por identidade. O verificador faz um único SHA-256.
+import { proofLevel, search, WORK_BITS } from './work.js';
+
+// Custo único por identidade. O verificador faz um único SHA-256. A prova v2 tem
+// WORK_BITS bits; a v1 (12 bits) só é aceita na transição e conta como fraca.
 export async function proofValid(id, counter) {
-  const hash = await crypto.subtle.digest('SHA-256', encoder.encode('zy2-work-v1:' + id + ':' + counter));
-  return new DataView(hash).getUint16(0) < 16;
+  return proofLevel(id, counter) > 0;
+}
+export const strongWork = (id, counter) => proofLevel(id, counter) === 2;
+
+// Prova provisória de 12 bits, imediata, para o nó entrar na rede sem esperar.
+export async function identityWork(id) {
+  for (let base = 0; base < 2 ** 32; base += 4096) {
+    for (let i = base; i < base + 4096; i++) if (proofLevel(id, i) === 1) return i;
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  throw Error('Não foi possível preparar a identidade.');
 }
 
-export async function identityWork(id) {
-  for (let base = 0; base < 2 ** 32; base += 128) {
-    const batch = Array.from({ length: 128 }, (_, i) => proofValid(id, base + i));
-    const match = (await Promise.all(batch)).indexOf(true);
-    if (match >= 0) return base + match;
-    if (base % 2048 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+// Prova definitiva, em segundo plano, num único Web Worker com pausas (metade do
+// tempo ocioso): a página, o WebRTC e outros apps continuam responsivos.
+// Sem Web Worker, roda em fatias curtas na própria página.
+export async function strongIdentityWork(id, signal) {
+  const slice = 1 << 16;
+  const pause = elapsed => new Promise(resolve => setTimeout(resolve, Math.min(200, Math.max(10, elapsed))));
+  if (typeof Worker === 'function') {
+    let worker;
+    try {
+      worker = new Worker(new URL('./work-worker.js', import.meta.url), { type: 'module' });
+      return await new Promise((resolve, reject) => {
+        let next = 0, sent = 0;
+        const give = () => {
+          if (signal?.aborted) return reject(Error('Cancelado'));
+          if (next >= 2 ** 32) return reject(Error('Não foi possível preparar a identidade.'));
+          const start = next;
+          next = Math.min(2 ** 32, next + slice);
+          sent = performance.now();
+          worker.postMessage({ id, start, end: next, bits: WORK_BITS });
+        };
+        signal?.addEventListener('abort', () => reject(Error('Cancelado')));
+        worker.onmessage = ({ data }) => data.found >= 0 ? resolve(data.found) :
+          pause(performance.now() - sent).then(give);
+        worker.onerror = event => { event.preventDefault?.(); reject(Error('Worker indisponível')); };
+        give();
+      });
+    } catch (err) {
+      if (signal?.aborted) throw err;
+    } finally { worker?.terminate(); }
+  }
+  for (let start = 0; start < 2 ** 32; start += 16384) {
+    if (signal?.aborted) throw Error('Cancelado');
+    const begun = Date.now();
+    const found = search(id, start, start + 16384, WORK_BITS);
+    if (found >= 0) return found;
+    await pause(Date.now() - begun);
   }
   throw Error('Não foi possível preparar a identidade.');
 }

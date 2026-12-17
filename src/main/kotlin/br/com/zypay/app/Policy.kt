@@ -1,0 +1,138 @@
+package br.com.zypay.app
+
+import java.util.UUID
+
+// Regras puras, sem dependência do Android, para permitir testes unitários na JVM.
+object Policy {
+    const val HOST = "appassets.androidplatform.net"
+    const val ORIGIN = "https://$HOST"
+    const val START = "$ORIGIN/mobile.html"
+    // O pacote JavaScript é gerado para Chrome 100+, mas WebViews antigos têm falhas críticas conhecidas.
+    const val MIN_WEBVIEW = 120
+    // Tempo em segundo plano antes de exigir nova autenticação do aparelho.
+    const val LOCK_GRACE_MS = 30_000L
+    const val MAX_MESSAGE = 46_000
+    // A trava de CPU expira sozinha; o serviço em primeiro plano continua depois disso.
+    const val WAKE_LIMIT_MS = 4 * 60 * 60 * 1000L
+    const val MAX_SEALED_INPUT = 8_192
+    const val MAX_AAD = 256
+    const val SEALED_VERSION: Byte = 1
+    private const val REPO = "https://github.com/luangcarlos/Zypay"
+    private val RELEASE = Regex("[a-f0-9]{64}")
+
+    fun isRelease(value: String) = RELEASE.matches(value)
+
+    fun isUuid(id: String?): Boolean =
+        id != null && id.length == 36 && runCatching { UUID.fromString(id).toString() }.getOrNull() == id
+
+    sealed interface Route {
+        data class Asset(val path: String) : Route
+        object Network : Route
+        object Deny : Route
+    }
+
+    // Decide se uma requisição do WebView é servida do APK, liberada para a rede ou bloqueada.
+    fun route(scheme: String?, host: String?, authority: String?, encodedPath: String?, query: String?,
+              method: String, mainFrame: Boolean, url: String, known: (String) -> Boolean): Route {
+        if (scheme != "https") return Route.Deny
+        if (host != HOST) return if (mainFrame || method != "GET" && method != "POST" && method != "HEAD" &&
+            method != "OPTIONS") Route.Deny else Route.Network
+        val path = encodedPath?.removePrefix("/") ?: return Route.Deny
+        if (authority != HOST || query != null || method != "GET" || (mainFrame && url != START) ||
+            path.isEmpty() || path.contains("..") || path.contains('%') || path.contains('\\') || !known(path))
+            return Route.Deny
+        return Route.Asset(path)
+    }
+
+    fun mime(path: String) = when (path.substringAfterLast('.')) {
+        "js", "mjs" -> "application/javascript"
+        "json", "webmanifest" -> "application/json"
+        "png" -> "image/png"
+        "wasm" -> "application/wasm"
+        "php", "html" -> "text/html"
+        "txt", "md", "LICENSE" -> "text/plain"
+        else -> "application/octet-stream"
+    }
+
+    fun navigationAllowed(url: String, mainFrame: Boolean) = mainFrame && url == START
+
+    // Somente destinos fixos podem sair do aplicativo.
+    fun externalTarget(data: String, release: String): String? {
+        if (!isRelease(release)) return null
+        val tag = "teste-" + release.take(12)
+        return when (data) {
+            "$ORIGIN/API.md" -> "$REPO/blob/$tag/API.md"
+            "$ORIGIN/downloads/Zypay.zip", "$ORIGIN/downloads/Zypay-bootstrap.zip", "$ORIGIN/downloads/Zypay-api.zip" ->
+                "$REPO/releases/download/$tag/" + data.substringAfterLast('/')
+            REPO, "$REPO-Android",
+            "https://www.gov.br/anpd/pt-br/assuntos/titular-de-dados",
+            "https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709.htm" -> data
+            else -> null
+        }
+    }
+
+    fun backupSize(data: String): Long? = data.toLongOrNull()?.takeIf { it in 64L..(65L * 1024 * 1024) }
+
+    fun backupHeader(bytes: ByteArray) =
+        bytes.size >= 15 && String(bytes, 0, 15, Charsets.UTF_8) == "ZYPAY-BACKUP-2\n"
+
+    fun nfcPayload(data: String) = data.length in 10..2048 && (data.startsWith("ZYPAY1") || data.startsWith("ZYPAY2"))
+
+    // Ações que iniciam algo (arquivo, NFC, outro aplicativo) exigem a tela desbloqueada. Continuações de uma
+    // gravação já autorizada, cancelamentos e o Keystore (que pede a própria autenticação) seguem permitidos.
+    private val whileLocked = setOf("capabilities", "cancelNfc", "chunk", "finish", "cancel", "seal", "open", "session")
+    fun needsUnlocked(action: String) = action !in whileLocked
+
+    // "on" quando há sessão aberta na PWA, "off" ao sair. Qualquer outro valor é recusado.
+    fun session(data: String): Boolean? = when (data) { "on" -> true; "off" -> false; else -> null }
+
+    fun lockDue(backgroundAt: Long, now: Long, grace: Long = LOCK_GRACE_MS) =
+        backgroundAt > 0 && (now < backgroundAt || now - backgroundAt >= grace)
+
+    fun webViewMajor(versionName: String?): Int =
+        versionName?.substringBefore('.')?.trim()?.toIntOrNull() ?: 0
+
+    fun webViewSupported(versionName: String?) = webViewMajor(versionName) >= MIN_WEBVIEW
+
+    // Formato do envelope do Keystore: versão (1) || IV (12) || texto cifrado com tag GCM (>=16).
+    fun packSealed(iv: ByteArray, ciphertext: ByteArray): ByteArray {
+        require(iv.size == 12 && ciphertext.size >= 16)
+        return byteArrayOf(SEALED_VERSION) + iv + ciphertext
+    }
+
+    fun unpackSealed(blob: ByteArray): Pair<ByteArray, ByteArray>? {
+        if (blob.size < 1 + 12 + 16 || blob.size > MAX_SEALED_INPUT + 1 + 12 + 16 || blob[0] != SEALED_VERSION) return null
+        return blob.copyOfRange(1, 13) to blob.copyOfRange(13, blob.size)
+    }
+}
+
+// Máquina de estados do bloqueio do aplicativo, separada das views para ser testável.
+class LockMachine(private val grace: Long = Policy.LOCK_GRACE_MS) {
+    var locked = false
+        private set
+    private var pending = true
+    private var backgroundAt = 0L
+
+    fun onStart(now: Long, prompting: Boolean) {
+        if (!prompting && (locked || Policy.lockDue(backgroundAt, now, grace))) pending = true
+    }
+
+    // O próprio prompt de autenticação pode parar a atividade; isso não conta como saída.
+    fun onStop(now: Long, prompting: Boolean) {
+        if (!prompting) backgroundAt = now
+    }
+
+    // Retorna true quando a interface deve ser escondida e a autenticação pedida.
+    fun onResume(prompting: Boolean, secure: Boolean): Boolean {
+        if (!pending || prompting) return false
+        pending = false
+        if (!secure) return false
+        locked = true
+        return true
+    }
+
+    fun unlocked() {
+        locked = false
+        backgroundAt = 0
+    }
+}

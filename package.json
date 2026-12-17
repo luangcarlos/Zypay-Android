@@ -2,11 +2,16 @@
   "name": "zypay-android",
   "private": true,
   "type": "module",
+  "scripts": {
+    "build:web": "node assets.mjs",
+    "test": "node tests/bridge.mjs"
+  },
   "dependencies": {
     "react": "19.2.4",
     "react-dom": "19.2.4"
   },
   "devDependencies": {
-    "esbuild": "0.25.12"
+    "esbuild": "0.25.12",
+    "playwright": "1.63.0"
   }
 }

@@ -12,6 +12,15 @@ const bigint = n => {
   return BigInt(n);
 };
 import { mainnet } from './rpc.js';
+// A carteira da comissão é verificada pelo checksum EIP-55 ao carregar o módulo.
+// Uma alteração acidental ou parcial do endereço impede qualquer assinatura.
+export function checksum(wallet) {
+  check(address(wallet));
+  const lower=wallet.slice(2).toLowerCase(), h=hex(keccak_256(new TextEncoder().encode(lower)));
+  return '0x'+[...lower].map((c,i)=>parseInt(h[i],16)>=8?c.toUpperCase():c).join('');
+}
+check(checksum(commissionAddress)===commissionAddress && commissionAddress==='0x2994468a60f4843986bc0c7C604d2478aD7bDB46',
+  'Carteira da comissão adulterada. Nenhuma transação será assinada.');
 const padded = address => address.toLowerCase().slice(2).padStart(64,'0');
 const data = (to, n, tag) => '0xa9059cbb' + padded(to) + n.toString(16).padStart(64,'0') + tag;
 export async function balance(wallet,client) {
@@ -23,7 +32,7 @@ export async function balance(wallet,client) {
 }
 
 // O adaptador usa 18 decimais, o contrato do USDC usa 6. Arredondar cada teto para cima.
-const reserve = (gas, price) => Number((gas * price + 999999999999n) / 1000000000000n);
+export const reserve = (gas, price) => Number((gas * price + 999999999999n) / 1000000000000n);
 const noFunds = 'Saldo USDC insuficiente para a operação.';
 const feeReference=(id,nodes,tag)=>digest(['Zypay2/commission/1',id,[...nodes].sort(),tag]);
 export async function quote(deal, tag) {
@@ -32,7 +41,8 @@ export async function quote(deal, tag) {
   const extra = kind === 'receivePix', commission = fee(gross);
   const rpc=await mainnet();
   const available = await balance(from,rpc);
-  const probe = kind==='payPix' || extra;
+  // Toda ordem nova começa pelo teste de 0,000001 USDC, inclusive a transferência direta.
+  const probe = deal.probe===1 || kind==='payPix' || extra;
   const probeTag = probe ? await digest(['Zypay2/probe',tag]) : null;
   check(available >= gross + (extra ? commission : 0), noFunds);
   const [price,tip,seq] = (await Promise.all([
@@ -98,7 +108,7 @@ export async function signStep(q,secret,i) {
 }
 
 export async function verifyPlan(d,q) {
-  const split=d.kind!=='zypay', extra=d.kind==='receivePix';
+  const split=d.probe===1 || d.kind!=='zypay', extra=d.kind==='receivePix';
   check(q.from===d.from && q.to===d.to && q.tag===await digest(d) && address(q.to) &&
     q.feeTag===(d.audit===1?await feeReference(d.id,[d.node,d.client],q.tag):q.tag) &&
     q.commission===fee(d.gross) && q.net>=d.minimum && valid(q.net-Number(split)) &&

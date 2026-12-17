@@ -1,0 +1,87 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*', 'teste-*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ZY_BUILD_TOOLS: 35.0.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Garante que gradle-wrapper.jar é um binário oficial do Gradle.
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: SDK Android
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;$ZY_BUILD_TOOLS" > /dev/null
+
+      - name: Dependências (sem scripts de instalação)
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Testes unitários e APK de testes
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+
+      - name: Verificar assinatura, manifesto e arquivos internos
+        run: node verify.mjs
+
+      - name: Testes da ponte React ↔ Kotlin
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm test
+
+      - name: Lint Android (informativo)
+        continue-on-error: true
+        run: ./gradlew --no-daemon lintDebug
+
+      - name: APK de produção
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          ZY_KEYSTORE_BASE64: ${{ secrets.ZY_KEYSTORE_BASE64 }}
+          ZY_KEYSTORE_PASSWORD: ${{ secrets.ZY_KEYSTORE_PASSWORD }}
+          ZY_KEY_ALIAS: ${{ secrets.ZY_KEY_ALIAS }}
+          ZY_KEY_PASSWORD: ${{ secrets.ZY_KEY_PASSWORD }}
+        run: |
+          test -n "$ZY_KEYSTORE_BASE64" || { echo "Segredo ZY_KEYSTORE_BASE64 ausente"; exit 1; }
+          export ZY_KEYSTORE="$RUNNER_TEMP/zypay.jks"
+          umask 077
+          printf '%s' "$ZY_KEYSTORE_BASE64" | base64 -d > "$ZY_KEYSTORE"
+          ./gradlew --no-daemon assembleRelease
+          rm -f "$ZY_KEYSTORE"
+          node verify.mjs --release
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zypay-apk
+          path: |
+            Zypay.apk
+            Zypay-release.apk
+          if-no-files-found: warn
+          retention-days: 14

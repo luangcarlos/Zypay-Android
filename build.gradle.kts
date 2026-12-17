@@ -19,12 +19,43 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    // A chave de distribuição fica fora do repositório e entra só por variáveis de ambiente (ou segredos do CI).
+    val releaseStore = providers.environmentVariable("ZY_KEYSTORE").orNull
+    signingConfigs {
+        if (releaseStore != null) create("release") {
+            storeFile = file(releaseStore)
+            storePassword = providers.environmentVariable("ZY_KEYSTORE_PASSWORD").get()
+            keyAlias = providers.environmentVariable("ZY_KEY_ALIAS").get()
+            keyPassword = providers.environmentVariable("ZY_KEY_PASSWORD").get()
+            enableV1Signing = false
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
     buildTypes {
         getByName("debug") {
             applicationIdSuffix = ".teste"
             isDebuggable = false
+            isJniDebuggable = false
+        }
+        getByName("release") {
+            isDebuggable = false
+            isJniDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (releaseStore != null) signingConfig = signingConfigs.getByName("release")
         }
     }
+    // Não embute no APK a lista de dependências assinada pelo Google (metadado desnecessário).
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+    testOptions { unitTests.isReturnDefaultValues = false }
+}
+dependencies {
+    testImplementation("junit:junit:4.13.2")
 }
 val prepareWeb by tasks.registering(Exec::class) {
     workingDir(projectDir)
