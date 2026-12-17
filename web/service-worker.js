@@ -50,10 +50,21 @@ self.addEventListener('install',event=>event.waitUntil((async()=>{
   await Promise.all([...assets].map(([url,response])=>cache.put(url,response)));
 })()));
 
+// A aba pede a troca pelo botão Atualizar. As abas recarregam ao receber o controle.
+let requested=false;
+self.addEventListener('message',event=>{
+  if (event.data!=='zypay-activate') return;
+  requested=true;
+  self.skipWaiting();
+});
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
   for (const name of await caches.keys())
     if (name.startsWith(prefix) && name!==version) await caches.delete(name);
   await self.clients.claim();
+  // Troca pedida com abas abertas: recarregar todas, inclusive as de versões
+  // anteriores, para nenhuma continuar com módulos de outra edição.
+  if (requested) for (const client of await self.clients.matchAll({type:'window'}))
+    client.navigate(client.url).catch(()=>{});
 })()));
 
 let restoring;
