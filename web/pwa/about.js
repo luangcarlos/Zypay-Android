@@ -4,6 +4,7 @@ export function about() {
   return `<h2>Sobre o Zypay</h2>
   <div class="account-stack">
   <article class="panel about-content">
+    <p class="about-version" data-version="full">Versão em verificação…</p>
     <p>O Zypay é um aplicativo de pagamentos descentralizado, desenvolvido para facilitar a compra, a venda, a transferência e a autocustódia de ativos financeiros, sem a necessidade de depender de uma instituição centralizadora.</p>
     <p>Diferente das plataformas tradicionais, o Zypay foi idealizado para funcionar diretamente no dispositivo do usuário, proporcionando autonomia financeira e permitindo que você tenha controle sobre seu próprio dinheiro, sem depender de instituições financeiras controladas e fiscalizadas por órgãos do governo para guardar seus ativos.</p>
     <p>Seu dinheiro não fica sob a custódia de um banco ou de uma corretora. Você guarda as chaves que dão acesso aos seus ativos, no seu dispositivo, sob o seu controle.</p>
@@ -22,6 +23,19 @@ export function about() {
     <a class="secondary" href="./downloads/Zypay-bootstrap.zip" download>Baixar somente o bootstrap</a>
     <a class="secondary" href="./downloads/Zypay-api.zip" download>Baixar somente a API</a>
   </article>
+  <details class="panel about-content" id="licencas">
+    <summary>Licenças</summary>
+    <p>O Zypay usa as bibliotecas de código aberto abaixo. Cada uma segue a licença do seu autor, e a cópia integral do texto acompanha os arquivos do aplicativo.</p>
+    <ul>
+      <li><strong>hash-wasm</strong> (Argon2 das senhas): licença MIT, © 2020 Dani Biró. <a href="${repo}/blob/main/auth/vendor/hash-wasm.LICENSE" target="_blank" rel="noopener noreferrer">Ver licença</a></li>
+      <li><strong>noble-hashes</strong> (SHA-3 e Keccak da carteira): licença MIT, © 2022 Paul Miller. <a href="${repo}/blob/main/auth/vendor/hashes/LICENSE" target="_blank" rel="noopener noreferrer">Ver licença</a></li>
+      <li><strong>noble-secp256k1</strong> (assinaturas da carteira): licença MIT, © 2019 Paul Miller. <a href="${repo}/blob/main/auth/vendor/secp256k1/LICENSE" target="_blank" rel="noopener noreferrer">Ver licença</a></li>
+      <li><strong>jsQR</strong> (leitura de QR Code): licença Apache 2.0, © Cosmo Wolfe. <a href="${repo}/blob/main/payments/vendor/jsqr/LICENSE" target="_blank" rel="noopener noreferrer">Ver licença</a></li>
+      <li><strong>qrcode-generator</strong> (geração de QR Code): licença MIT, © 2009 Kazuhiko Arase. <a href="${repo}/blob/main/payments/vendor/qrcode-generator/LICENSE" target="_blank" rel="noopener noreferrer">Ver licença</a></li>
+      <li><strong>React e React DOM</strong> (interface do app Android): licença MIT, © Meta Platforms, Inc. e afiliadas. <a href="https://github.com/facebook/react/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Ver licença</a></li>
+    </ul>
+    <p>QR Code é marca registrada da DENSO WAVE INCORPORATED.</p>
+  </details>
   <details class="panel about-content" id="termos">
     <summary>Termos de uso</summary>
     <p>Versão de 16 de dezembro de 2026. O Zypay é uma ferramenta para negociações diretas entre participantes de uma rede descentralizada (P2P). Ao negociar, você assume os riscos da escolha da contraparte e das condições que aceitar. O Zypay não é parte da negociação e, nos limites da legislação aplicável, não responde pelo descumprimento de acordos entre participantes.</p>
