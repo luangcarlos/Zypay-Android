@@ -40,6 +40,40 @@ async function access(owner,change) {
   } finally { db.close(); }
 }
 export const trustedRoutes=owner=>access(owner).catch(()=>[]);
+// Para o backup: as autorizações com a assinatura, sem filtrar pelos endereços
+// salvos nesta instalação (o filtro volta a valer em quem restaurar).
+async function grantsOf(owner,entries) {
+  const {checkedGrants}=await import('../auth/accounts.js');
+  const list=entries.filter(([url,proof])=>typeof url==='string' && endpoint(url)===url && typeof proof==='string').slice(0,64);
+  const valid=new Set(await checkedGrants(owner,list));
+  return list.filter(([url])=>valid.has(url));
+}
+async function stored(owner,change) {
+  if (!/^\d{12}$/.test(owner)) return [];
+  const open=indexedDB.open(name,1);
+  open.onupgradeneeded=()=>open.result.createObjectStore('trusted');
+  const db=await result(open);
+  try {
+    const tx=db.transaction('trusted',change?'readwrite':'readonly');
+    const store=tx.objectStore('trusted');
+    const saved=await result(store.get(owner));
+    const urls=new Map(saved?.version===3?saved.grants:[]);
+    if (change) {
+      for (const [url,proof] of change) urls.set(url,proof);
+      store.put({version:3,grants:[...urls]},owner);
+      await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+      channel?.postMessage(owner);
+      notify();
+    }
+    return [...urls];
+  } finally { db.close(); }
+}
+export const trustedGrants=owner=>stored(owner).then(entries=>grantsOf(owner,entries)).catch(()=>[]);
+export async function restoreGrants(owner,entries) {
+  const valid=await grantsOf(owner,entries);
+  if (valid.length) await stored(owner,valid);
+  return valid.length;
+}
 export async function trustRoute(account,url,enabled,password,second,active=()=>true) {
   let proof;
   if (enabled) {
