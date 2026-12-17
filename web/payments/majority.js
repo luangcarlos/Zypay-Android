@@ -1,7 +1,8 @@
 import { address,check,commissionAddress,peer } from './rules.js';
 
 // Um voto por identidade externa. Os negociantes só participam do desempate final.
-export function majority(ballots,payer) {
+// accepts: versões certificadas aceitas além da do pagador (histórico assinado recente).
+export function majority(ballots,payer,accepts=release=>release===payer.release) {
   const unique=new Map();
   for (const {who,role,commission,release} of ballots) {
     check(address(commission) && peer(release) && ['node','bootstrap'].includes(role));
@@ -12,7 +13,7 @@ export function majority(ballots,payer) {
   }
   check(unique.size>0,'É necessário ao menos um voto externo. Reconecte a rede P2P.');
   const rows=[...unique.values()];
-  const good=b=>b.commission===commissionAddress.toLowerCase() && b.release===payer.release;
+  const good=b=>b.commission===commissionAddress.toLowerCase() && (b.release===payer.release || accepts(b.release));
   const score=list=>list.reduce((n,b)=>n+(good(b)?1:-1),0);
   const nodes=rows.filter(b=>b.role==='node');
   const total=score(rows),tie=score(nodes);

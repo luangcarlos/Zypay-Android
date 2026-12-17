@@ -11,6 +11,19 @@ const protocol = 'zy-pay-1';
 export const send = (node, body) => sendPeer(node,{protocol,...body});
 export const connected = node => net.getState().onlinePeers.includes(node);
 const key = d => d.node + '/' + d.id;
+// Motivos conhecidos de recusa. Só o índice viaja; o texto vem desta lista,
+// nunca do outro aparelho. Versões anteriores ignoram o campo.
+const reasons = Object.freeze([
+  'Sem concordância de dois servidores RPC da Celo. Tente novamente.',
+  'RPC fora da rede Celo ou sem dois servidores disponíveis.',
+  'A outra parte não tem saldo USDC suficiente para concluir a operação.',
+  'A rede não confirmou a carteira da comissão e a versão do aplicativo.',
+  'É necessário ao menos um voto externo. Reconecte a rede P2P.',
+  'A versão ou a carteira da comissão diverge entre os participantes.',
+  'Votos incompatíveis da mesma origem.',
+  'Não foi possível validar os arquivos desta versão. Atualize o aplicativo.',
+  'A consulta à rede Celo falhou. Confira a conexão.']);
+const refused = 'A outra parte não confirmou os dados ou o saldo da operação.';
 export class Mesh {
   constructor(engine) {
     this.e = engine;
@@ -189,7 +202,8 @@ export class Mesh {
     if (p.reply) {
       const task = this.waiting.get(p.reply);
       if (task?.node === from) {
-        if (p.error) task.fail(Error('A outra parte não confirmou os dados ou o saldo da operação.'));
+        if (p.error) task.fail(Error(Number.isInteger(p.reason) && reasons[p.reason] ?
+          refused+' Motivo no outro aparelho: '+reasons[p.reason] : refused));
         else task.done(p.result);
       }
       return;
@@ -228,8 +242,9 @@ export class Mesh {
       const respond=()=>e.respond(from,p.action,p.body);
       const result = await (p.action==='pixStage'?respond():e.run(respond));
       if (e.active()) await send(from,{reply:p.request,result});
-    } catch {
-      await send(from,{reply:p.request,error:true});
+    } catch (err) {
+      const reason=reasons.indexOf(err?.message);
+      await send(from,{reply:p.request,error:true,...(reason>=0?{reason}:{})});
     }
   }
 }

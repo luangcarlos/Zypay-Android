@@ -7,7 +7,7 @@ import { signed,verify } from './journal.js';
 import { address,check,commissionAddress,peer,digest,uuid } from './rules.js';
 import { majority } from './majority.js';
 import { selectWitnesses } from './witnesses.js';
-import { localRelease,rememberRelease } from './release.js';
+import { localRelease,rememberRelease,compatible } from './release.js';
 
 const protocol='zy-vote-1', net=window.ZypayP2P;
 const pending=new Map(), last=new Map();
@@ -79,7 +79,8 @@ export async function collect(id,client,provider,tag='',engine) {
 }
 export async function certify(id,client,provider,kind,a,b,tag='') {
   const release=await localRelease(),challenge=await challengeFor(id,client,provider,tag);
-  for (const side of [a,b]) check(side?.commission===commissionAddress && side.release===release &&
+  // Versões vizinhas no histórico assinado continuam negociando entre si após uma publicação.
+  for (const side of [a,b]) check(side?.commission===commissionAddress && (side.release===release || compatible(side.release)) &&
     Array.isArray(side.votes) && side.votes.length<=3 && typeof side.server==='string' && side.server.length<=512,
     'A versão ou a carteira da comissão diverge entre os participantes.');
   const records=[...a.votes,...b.votes];
@@ -89,10 +90,12 @@ export async function certify(id,client,provider,kind,a,b,tag='') {
   const boots=await Promise.all([...new Set([a.server,b.server])].map(url=>bootstrap(url,challenge)));
   ballots.push(...boots.filter(Boolean));
   let result;
-  try { result=majority(ballots,tag || kind!=='receivePix'?a:b); }
+  const payer=tag || kind!=='receivePix'?a:b;
+  try { result=majority(ballots,payer,r=>r===release || compatible(r)); }
   catch (err) { err.deviants=deviants; throw err; }
   await rememberRelease(release);
-  const certificate={...result,commission:commissionAddress,release,evidence:await digest([a,b,ballots])};
+  // A versão do pagador: os dois lados chegam ao mesmo certificado mesmo com versões vizinhas.
+  const certificate={...result,commission:commissionAddress,release:payer.release,evidence:await digest([a,b,ballots])};
   // Fora do JSON, do digest e do IndexedDB: só o motor usa a lista.
   Object.defineProperty(certificate,'deviants',{value:deviants,enumerable:false});
   return certificate;
