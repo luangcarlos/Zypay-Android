@@ -56,6 +56,7 @@ function processing() {
   q('.zy-title').textContent='Processando transferência';q('.zy-text').textContent='Preparando…';
   return {
     text:t=>{q('.zy-text').textContent=t;},
+    title:t=>{q('.zy-title').textContent=t;},
     // Senha de transações, só para quem a cadastrou. Resolve null ao cancelar.
     secret() {
       return new Promise(resolve=>{
@@ -124,7 +125,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (event.target.id==='transferCode' && event.isTrusted && !event.target.value) pasted.delete(event.target);
     if (event.target.id==='receiveValue' || event.target.id==='pixAmount') liquidityCheck();
   },true);
-  let engine,close,controller,current,quote,loading,reason,version=0;
+  let engine,close,controller,current,quote,loading,reason,version=0,shown='';
   const leave = () => {
     controller?.abort();
     current = quote = null;
@@ -198,6 +199,10 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       if (reputation) {
         if (reputation.dataset.settle!==String(engine.canSettle(current)) && !loading) return show(current);
         reputation.innerHTML=reputationHtml(current);
+      }
+      if (receiving(current) && !watching.size) {
+        const seen=current.id;
+        if (shown!==seen) { shown=seen; queueMicrotask(()=>watchReceive(current)); }
       }
       const next = status(current);
       if (($('orderStatus').textContent !== next ||
@@ -347,6 +352,42 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (o.sender && !o.hashes && !o.txs && pending(o) && (o.kind!=='receivePix' || o.credit)) return 'pay';
     return null;
   }
+  // Recebimento PIX: depois do PIX confirmado, a mesma janela de processamento acompanha
+  // o envio de USDC pelo mediador. A cobrança ao mediador continua no motor mesmo com erro.
+  const watching=new Set();
+  function receiving(o) {
+    return !!o && o.kind==='receivePix' && !o.maker && o.pixPaid && !o.done && !o.failed && !transferring && !watching.has(o.id);
+  }
+  async function watchReceive(o) {
+    const e=engine;
+    if (!receiving(o) || !e) return;
+    watching.add(o.id);
+    const box=processing();
+    box.title('Recebendo USDC');
+    const logs=[], started=Date.now();
+    const log=t=>{const line='+'+((Date.now()-started)/1000).toFixed(1)+'s '+t;if (!logs.at(-1)?.endsWith(t)) logs.push(line);};
+    const report=()=>{
+      const st=window.ZypayP2P?.getState?.()||{};
+      return ['Zypay · '+new Date(started).toISOString(),'Ordem '+o.id+' · '+o.kind+' · '+status(o),
+        'Erro da ordem: '+(o.error||'-'),'Cobranças ao mediador: '+(o.charges||0)+(o.chargedAt?' · última '+new Date(o.chargedAt).toISOString():''),
+        'Hashes: '+(o.hashes||[]).join(', '),
+        'Rede: '+(st.status||'-')+' · nós '+(st.onlinePeers?.length??'-')+' · WebRTC '+(st.connected?.length??'-')+' · bootstrap '+(st.host||'-'),
+        'Navegador: '+navigator.userAgent,'',...logs].join('\n');
+    };
+    try {
+      const limit=Date.now()+10*60000;
+      while (!o.done && !o.failed && !o.fraud && Date.now()<limit && e===engine) {
+        const line=status(o);
+        log(line+(o.error?' · '+o.error:''));
+        box.text(line);
+        await pause(1500);
+      }
+      if (o.done) box.finish(true,'USDC recebido. Transação concluída.',()=>show(o));
+      else box.finish(false,o.error || (o.fraud||o.failed ? 'O mediador não concluiu a entrega.' :
+        'O mediador ainda não enviou o USDC. A cobrança continua automaticamente, com intervalo maior, até a entrega.'),
+        ()=>show(o),report());
+    } finally { watching.delete(o.id); }
+  }
   let transferring=false;
   async function autoTransfer() {
     const o=current, e=engine;
@@ -415,6 +456,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
   }
   function show(o,q=null) {
     if (!o) return;
+    if (o.id!==current?.id) shown='';
     const d=o.agreement?.data;
     let html=`<h2>${kindName(o)}</h2><p id="orderStatus" role="status">${esc(status(o))}</p>`;
     const rate=d?.price||o.price||currentPrice(engine)?.price;
@@ -449,6 +491,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       html+='<p>O PIX será recebido pelo mediador. Confira o beneficiário no banco. A entrega de USDC depende do mediador.</p>'+
         codeBox(o.code,'PIX Copia e Cola');
     }
+    if (o.kind==='receivePix' && !o.maker && o.pixPaid && !o.done && !o.hashes && o.charges)
+      html+=row('Cobranças ao mediador',o.charges+' · próxima às '+new Date(o.chargeNext).toLocaleTimeString('pt-BR'));
     if (o.kind==='payPix' && !o.maker && !o.hashes) html+='<p>'+payerWarning+'</p>';
     if (!o.hashes) html+=row('Validade',when(o.expires));
     if (q) {

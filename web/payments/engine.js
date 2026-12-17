@@ -1,4 +1,4 @@
-import { authorizeWallet } from '../auth/accounts.js';
+import { authorizeWallet, hasSession } from '../auth/accounts.js';
 import { orderSigner } from './signer.js';
 import { exchange,centsFor } from './prices.js';
 import { checkLimit,pixLimit } from './risk.js';
@@ -21,6 +21,11 @@ const wait = 'Mantenha os dois aplicativos abertos e conectados.';
 const now = () => Date.now();
 // Prazo para o mediador concluir a entrega depois de receber o pagamento integral.
 export const deliveryWindow = 6*3600000;
+// Recebimento PIX: a cobrança continua depois do prazo do QR. Um PIX pago tarde ainda
+// é conferido por até 24 h, e um PIX confirmado é cobrado do mediador sem expirar.
+export const lateWindow = 24*3600000;
+// Intervalo crescente das cobranças ao mediador: 30 s, 1, 2, 4, 8, 16 min, depois a cada 30 min.
+export const backoff = n => Math.min(30000*2**Math.max(0,n-1),1800000);
 // Um PIX já pago ao mediador continua pendente até a entrega do USDC ou a denúncia.
 const old = o => o.expires <= now() && !o.txs && !o.hashes && !o.credit && !o.pixPaid;
 export const canStop=o=>['payPix','zypay'].includes(o.kind) && o.sender && o.txs && (o.plan || o.txs.length===3) && !o.probeAck &&
@@ -478,6 +483,7 @@ export class Engine {
       // Liberar apenas depois de persistir a confirmação do primeiro PIX.
       await this.saved;
       this.assert();
+      if (o.credit && !o.txs && !o.hashes) o.autoNext=0;
       let release=!!d.remainder && o.pixChecked && !o.credit && !old(o);
       if (release && !(await liquid(this.account.address,owed(d,d.gross))).ok) {
         // Sem liquidez o restante do PIX não é liberado ao pagador.
@@ -748,7 +754,13 @@ export class Engine {
   async settle(o) {
     const d = o.agreement.data;
     if (o.queuedPix && !o.paying) return this.releasePix(o);
-    if ((d.remainder || d.full===1) && !o.maker && !o.pixPaid && !o.hashes && !old(o) && connected(o.peer)) {
+    const late=o.kind==='receivePix' && o.expires<=now();
+    if (late && !o.pixPaid && !o.credit) {
+      // QR vencido: confere o PIX tardio a cada 5 min por até 24 h, sem consultar a instituição a cada 10 s.
+      if (now()-o.expires>lateWindow || now()<(o.lateNext||0)) return;
+      o.lateNext=now()+300000;
+    }
+    if ((d.remainder || d.full===1) && !o.maker && !o.pixPaid && !o.hashes && (!old(o) || d.full===1) && connected(o.peer)) {
       const stage=await this.mesh.request(o.peer,o.id,'pixStage',{id:o.id,tag:o.tag});
       check(stage.tag===o.tag);
       if (stage.paid) {
@@ -791,7 +803,19 @@ export class Engine {
       }
       return;
     }
-    if (!o.sender) return this.watchDelivery(o);
+    if (!o.sender) {
+      // PIX confirmado: cobra o mediador periodicamente até o USDC chegar. Não expira;
+      // a denúncia automática de 6 h continua valendo sem encerrar a cobrança.
+      if (o.kind==='receivePix' && d.full===1 && o.pixPaid && !o.maker && !o.hashes && !o.pilot &&
+          now()>=(o.chargeNext||0) && connected(o.peer)) {
+        o.charges=(o.charges||0)+1;
+        o.chargeNext=now()+backoff(o.charges);
+        o.chargedAt=now();
+        await this.mesh.request(o.peer,o.id,'pixStage',{id:o.id,tag:o.tag}).catch(err=>{o.error=err.message;});
+      }
+      return this.watchDelivery(o);
+    }
+    if (o.maker && o.kind==='receivePix' && o.credit && !o.txs && !o.hashes) return this.deliver(o);
     if (!o.txs) return;
     if (!o.confirmed) {
       const count=o.plan?.limits.length||o.txs.length;
@@ -873,6 +897,21 @@ export class Engine {
       await this.saveReputation();
     }
   }
+  // Mediador: PIX creditado pela instituição, o USDC sai sozinho com a carteira destravada
+  // no login. Falhas tentam de novo com intervalo crescente; valores que exigem senha de
+  // transações ficam para o Transferir.
+  async deliver(o) {
+    if (now()<(o.autoNext||0) || !this.unlocked() || !hasSession(this.account)) return;
+    try {
+      const q=await this.review(o);
+      await this.pay(o,q,null,null,true);
+      o.autoTries=0;
+    } catch (err) {
+      o.autoTries=(o.autoTries||0)+1;
+      o.autoNext=now()+backoff(o.autoTries);
+      throw err;
+    }
+  }
   async watchDelivery(o) {
     if (o.done || o.failed || o.fraud) return;
     const since=o.kind==='payPix' && o.sender ? o.confirmedAt : o.kind==='receivePix' && !o.maker ? o.pixPaidAt : 0;
@@ -912,8 +951,10 @@ export class Engine {
     this.running = true;
     try {
       await this.mesh.sync();
-      for (const o of this.state.orders.filter(pending)) {
-        if (!o.peer || old(o) && now()-o.expires>3600000) continue;
+      // Recebimentos PIX vencidos seguem por 24 h para captar um PIX pago tarde.
+      const late=o=>o.kind==='receivePix' && !o.done && !o.failed && !o.archived && now()-o.expires<=lateWindow;
+      for (const o of this.state.orders.filter(o=>pending(o) || late(o))) {
+        if (!o.peer || old(o) && now()-o.expires>(o.kind==='receivePix' ? lateWindow : 3600000)) continue;
         try { await this.run(()=>this.advance(o)); }
         catch (err) { o.error = err.message; }
       }
