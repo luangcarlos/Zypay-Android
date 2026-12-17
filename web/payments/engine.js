@@ -208,8 +208,22 @@ export class Engine {
     return !o.archived && (!this.blocked.has(o.peer) || (!this.stats.get(o.peer)?.conflict &&
       (!!o.hashes || o.kind==='receivePix')));
   }
-  async createOffer(side,qty,price) {
+  // Quem publica oferta já aceitou mediar: com senha de transações cadastrada, ela é
+  // confirmada uma vez na publicação e fica só na memória desta aba para as entregas
+  // automáticas (USDC no Receber PIX, PIX no Pagar PIX). Some ao recarregar ou sair.
+  async armMediation(second,until) {
+    check(hasSession(this.account),'Entre novamente na conta.');
+    await authorizeWallet(this.account,null,()=>true,second,{kind:'payPix',cents:9999999999});
+    this.mediation={second,until};
+  }
+  mediationSecret() {
+    if (this.mediation && this.mediation.until>now()) return this.mediation.second;
+    this.mediation=null;
+    return null;
+  }
+  async createOffer(side,qty,price,second) {
     check(['Compra','Venda'].includes(side) && valid(qty) && valid(price));
+    if (this.account.protected) await this.armMediation(second,now()+15*60000+7200000);
     const provider = await bank(this.account.id);
     const cents = Number(BigInt(qty)*BigInt(price)/10000000000n);
     check(valid(cents) && cents <= 9999999999,'Valor total da oferta inválido.');
@@ -754,6 +768,7 @@ export class Engine {
   async settle(o) {
     const d = o.agreement.data;
     if (o.queuedPix && !o.paying) return this.releasePix(o);
+    if (o.maker && o.kind==='payPix' && o.readyPix && !o.paying && !o.end && !o.payout) return this.autoPayout(o);
     const late=o.kind==='receivePix' && o.expires<=now();
     if (late && !o.pixPaid && !o.credit) {
       // QR vencido: confere o PIX tardio a cada 5 min por até 24 h, sem consultar a instituição a cada 10 s.
@@ -904,7 +919,20 @@ export class Engine {
     if (now()<(o.autoNext||0) || !this.unlocked() || !hasSession(this.account)) return;
     try {
       const q=await this.review(o);
-      await this.pay(o,q,null,null,true);
+      await this.pay(o,q,null,this.mediationSecret(),true);
+      o.autoTries=0;
+    } catch (err) {
+      o.autoTries=(o.autoTries||0)+1;
+      o.autoNext=now()+backoff(o.autoTries);
+      throw err;
+    }
+  }
+  // Mediador do Pagar PIX: USDC recebido, o PIX é autorizado sozinho (a oferta publicada
+  // é o consentimento). O envio do PIX continua esperando a finalização na Celo.
+  async autoPayout(o) {
+    if (now()<(o.autoNext||0) || !this.unlocked() || !hasSession(this.account)) return;
+    try {
+      await this.payout(o,null,this.mediationSecret());
       o.autoTries=0;
     } catch (err) {
       o.autoTries=(o.autoTries||0)+1;
