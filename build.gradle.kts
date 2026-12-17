@@ -21,7 +21,19 @@ android {
     kotlinOptions { jvmTarget = "17" }
     // A chave de distribuição fica fora do repositório e entra só por variáveis de ambiente (ou segredos do CI).
     val releaseStore = providers.environmentVariable("ZY_KEYSTORE").orNull
+    // Chave fixa da edição de testes publicada no GitHub. Sem ela, o Gradle usa a chave de depuração local,
+    // e o APK não atualiza um aplicativo já instalado com outra chave.
+    val testStore = providers.environmentVariable("ZY_TEST_KEYSTORE").orNull
     signingConfigs {
+        if (testStore != null) create("teste") {
+            storeFile = file(testStore)
+            storePassword = providers.environmentVariable("ZY_TEST_KEYSTORE_PASSWORD").get()
+            keyAlias = providers.environmentVariable("ZY_TEST_KEY_ALIAS").get()
+            keyPassword = providers.environmentVariable("ZY_TEST_KEY_PASSWORD").get()
+            enableV1Signing = false
+            enableV2Signing = true
+            enableV3Signing = true
+        }
         if (releaseStore != null) create("release") {
             storeFile = file(releaseStore)
             storePassword = providers.environmentVariable("ZY_KEYSTORE_PASSWORD").get()
@@ -37,6 +49,7 @@ android {
             applicationIdSuffix = ".teste"
             isDebuggable = false
             isJniDebuggable = false
+            if (testStore != null) signingConfig = signingConfigs.getByName("teste")
         }
         getByName("release") {
             isDebuggable = false

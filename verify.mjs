@@ -24,7 +24,9 @@ const java=process.env.JAVA_HOME?join(process.env.JAVA_HOME,'bin','java'):'java'
 const signature=execFileSync(java,['-jar',signer,'verify','--verbose','--print-certs',apk],{encoding:'utf8',windowsHide:true});
 console.log(signature);
 assert.match(signature,/Verified using v2 scheme \(APK Signature Scheme v2\): true/);
-if(releaseBuild) assert.ok(!/CN=Android Debug/.test(signature),'APK de produção assinado com a chave de depuração');
+// --test-key: APK de testes para publicação, que precisa da chave fixa e não de uma chave de depuração descartável.
+if(releaseBuild || process.argv.includes('--test-key'))
+  assert.ok(!/CN=Android Debug/.test(signature),'APK publicado assinado com a chave de depuração');
 // O manifesto compilado precisa manter as proteções declaradas.
 const aapt=join(sdk,'build-tools',process.env.ZY_BUILD_TOOLS||'35.0.1',process.platform==='win32'?'aapt2.exe':'aapt2');
 const tree=execFileSync(aapt,['dump','xmltree','--file','AndroidManifest.xml',apk],{encoding:'utf8',windowsHide:true,maxBuffer:1<<24});

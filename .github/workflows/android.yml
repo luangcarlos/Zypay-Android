@@ -85,3 +85,71 @@ jobs:
             Zypay-release.apk
           if-no-files-found: warn
           retention-days: 14
+
+  # Publica o APK de testes no release teste-<12 primeiros hex do SHA-256 de web/p2p/release.json>,
+  # o endereço que o menu "Baixar para Android" da PWA abre. Só roda na main e só com a chave fixa de testes.
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      ZY_BUILD_TOOLS: 35.0.1
+      HAS_KEY: ${{ secrets.ZY_TEST_KEYSTORE_BASE64 != '' }}
+    steps:
+      - name: Chave de testes ausente
+        if: env.HAS_KEY != 'true'
+        run: echo "::warning::Segredo ZY_TEST_KEYSTORE_BASE64 ausente; o APK não foi publicado."
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.HAS_KEY == 'true'
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: env.HAS_KEY == 'true'
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: env.HAS_KEY == 'true'
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: env.HAS_KEY == 'true'
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Compilar, assinar com a chave de testes e verificar
+        if: env.HAS_KEY == 'true'
+        env:
+          ZY_TEST_KEYSTORE_BASE64: ${{ secrets.ZY_TEST_KEYSTORE_BASE64 }}
+          ZY_TEST_KEYSTORE_PASSWORD: ${{ secrets.ZY_TEST_KEYSTORE_PASSWORD }}
+          ZY_TEST_KEY_ALIAS: ${{ secrets.ZY_TEST_KEY_ALIAS }}
+          ZY_TEST_KEY_PASSWORD: ${{ secrets.ZY_TEST_KEY_PASSWORD }}
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;$ZY_BUILD_TOOLS" > /dev/null
+          pnpm install --frozen-lockfile --ignore-scripts
+          export ZY_TEST_KEYSTORE="$RUNNER_TEMP/teste.jks"
+          umask 077
+          printf '%s' "$ZY_TEST_KEYSTORE_BASE64" | base64 -d > "$ZY_TEST_KEYSTORE"
+          ./gradlew --no-daemon assembleDebug
+          rm -f "$ZY_TEST_KEYSTORE"
+          node verify.mjs --test-key
+
+      - name: Publicar no release da versão da rede
+        if: env.HAS_KEY == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="teste-$(sha256sum web/p2p/release.json | cut -c1-12)"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$tag" Zypay.apk --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" Zypay.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Zypay para Android $tag" \
+              --notes "APK de testes gerado pelo CI a partir de $GITHUB_SHA. Não homologado para valores reais."
+          fi
+          echo "Publicado: https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/Zypay.apk"

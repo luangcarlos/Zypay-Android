@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ícone adaptativo: sem ele, o launcher põe o PNG legado sobre um fundo branco. Fundo transparente e
+     logotipo na zona segura de 66dp, para nenhuma máscara (círculo, quadrado, gota) cortar o desenho. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@android:color/transparent"/>
+    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+</adaptive-icon>
