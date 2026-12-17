@@ -1,0 +1,438 @@
+import { startEngine, pending, status, canStop } from './engine.js';
+import {listenApi} from '../api/service.js';
+import { brl, usdc, units, invoiceCode, pixCode, commissionAddress, check, fee } from './rules.js';
+import { balance } from './celo.js';
+import {invoiceBRL,exchange,currentPrice,paired,centsFor} from './prices.js';
+import { policy } from './reputation.js';
+import { elevated,pixLimit } from './risk.js';
+import { suspiciousVotes } from './witnesses.js';
+import qrcode from './vendor/qrcode-generator/qrcode.js';
+
+const $ = id=>document.getElementById(id);
+const esc = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const row = (label,value) => `<div class="review-line"><span>${label}</span><b style="overflow-wrap:anywhere;text-align:right;max-width:70%">${esc(value)}</b></div>`;
+const btn = (action,title,style='primary') => `<button type="button" class="${style}" data-action="${action}">${title}</button>`;
+const when = time => new Date(time).toLocaleString('pt-BR');
+const price = n => 'R$ '+(n/1e6).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:6});
+const kindName = o => o.kind==='zypay' ? 'Zypay' : o.kind==='payPix' ? 'Pagamento PIX' : 'Recebimento PIX';
+const transferTab = 'navigate|Transferências';
+const payerWarning = 'A troca depende do mediador. O envio de USDC é irreversível e a rede não consegue obrigar o mediador a pagar o PIX.';
+const errorBox = '<div id="payError" role="alert" class="error"></div>';
+
+function codeBox(value, label) {
+  const qr = qrcode(0,'M');
+  qr.addData(value,'Byte');
+  qr.make();
+  return `<div style="text-align:center"><img alt="QR Code" style="width:100%;max-width:350px;image-rendering:pixelated" src="${qr.createDataURL(5,20)}"></div>
+    <label for="receiveCode">${label}</label><input id="receiveCode" readonly value="${esc(value)}">
+    ${btn('copyReceive','Copiar código','secondary')}`;
+}
+
+export async function detector() {
+  if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats().catch(()=>[])).includes('qr_code'))
+    return new BarcodeDetector({formats:['qr_code']});
+  await import('./vendor/jsqr/jsQR.js');
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d',{willReadFrequently:true});
+  return {async detect(video) {
+    if (!video?.videoWidth) return [];
+    const scale = Math.min(1,1024/video.videoWidth);
+    canvas.width = Math.floor(video.videoWidth*scale);
+    canvas.height = Math.floor(video.videoHeight*scale);
+    ctx.drawImage(video,0,0,canvas.width,canvas.height);
+    const raw = ctx.getImageData(0,0,canvas.width,canvas.height);
+    const found = window.jsQR(raw.data,raw.width,raw.height);
+    return found ? [{rawValue:found.data}] : [];
+  }};
+}
+
+export function paymentUI({access,render,back,toast,ask,movements,refresh,field}) {
+  const pasted=new WeakMap(),reviewed=new WeakMap();
+  document.addEventListener('paste',event=>{
+    if (event.target.id!=='transferCode' || !event.clipboardData) return;
+    pasted.set(event.target,event.clipboardData.getData('text/plain').trim());
+  },true);
+  document.addEventListener('input',event=>{
+    if (event.target.id==='transferCode' && event.isTrusted && !event.target.value) pasted.delete(event.target);
+  },true);
+  let engine,close,controller,current,quote,loading,reason,version=0;
+  const leave = () => {
+    controller?.abort();
+    current = quote = null;
+    version++;
+  };
+  const history = () => {
+    movements.length = 0;
+    for (const o of engine.state.orders.filter(o=>o.hashes)) {
+      const d = o.agreement.data;
+      const amount = o.sender ? (o.kind==='receivePix' ? d.gross + fee(d.gross) + o.cost : d.gross) : o.net;
+      movements.push([kindName(o)+(o.sender?' · Débito máximo':' · Entrada'),when(o.created),
+        (o.sender?'− ':'+ ')+paired(o.failed==='principal'?o.partial||0:amount,d.price||currentPrice(engine)?.price),!o.sender,o.failed?'failed':o.done?'done':'pending',o]);
+    }
+  };
+  const sideFor = kind => kind==='payPix'?'Compra':'Venda';
+  const available = kind => engine?.mesh.offers().some(o=>o.side===sideFor(kind));
+  function reputationHtml(o) {
+    const s=engine.stats.get(o.peer);
+    let html=row('Falhas locais consecutivas',(s?.failures || 0)+' de '+policy.localFailures);
+    if (s?.total) {
+      const percent=(s.disputed/s.total).toLocaleString('pt-BR',{style:'percent',maximumFractionDigits:2});
+      html+=row('Transações denunciadas na rede',s.disputed+' de '+s.total+' ('+percent+')');
+    }
+    if (s?.reporters) html+=row('Nós que denunciaram',s.reporters);
+    if (s?.alerts) html+=row('Alertas sem recibo bilateral',s.alerts);
+    if (o.reportedAt) html+='<p>Falha registrada nesta negociação.</p>';
+    if (s?.conflict) html+='<p>Nó bloqueado por assinaturas conflitantes.</p>';
+    else if (s?.local) html+='<p>Nó bloqueado localmente após três falhas consecutivas.</p>';
+    else if (s?.network) html+='<p>Novas negociações bloqueadas pela taxa de denúncias na rede.</p>';
+    return html;
+  }
+  function pendingHtml() {
+    if (!engine) return `<p role="status">${esc(reason || 'Abrindo pagamentos. Se houver outra aba desta conta, use-a ou feche-a.')}</p>`;
+    const list = engine.state.orders.filter(pending);
+    return list.length ? `<section class="panel"><h3>Em andamento</h3>${list.map(o=>
+      btn('showOrder|'+o.id,kindName(o)+' · '+esc(status(o))+(o.api?' · API':''),'secondary')).join('')}</section>`:'';
+  }
+  function update() {
+    const wallet=document.querySelector('.wallet');
+    wallet?.onpricechange?.();
+    if (wallet && engine && !currentPrice(engine)) exchange(engine).then(()=>wallet.onpricechange?.(),()=>{});
+    if ($('pendingOrders')) $('pendingOrders').innerHTML = pendingHtml();
+    if ($('orderStatus') && current) {
+      if ($('orderError')) $('orderError').textContent=current.error||'';
+      const reputation=$('orderReputation');
+      if (reputation) {
+        if (reputation.dataset.settle!==String(engine.canSettle(current)) && !loading) return show(current);
+        reputation.innerHTML=reputationHtml(current);
+      }
+      const next = status(current);
+      if (($('orderStatus').textContent !== next ||
+          !!$('apiWaiting')!==(engine.apiPermit?.id===current.id)) && !$('payPassword') && !loading) show(current);
+    }
+    if ($('offerList')) $('offerList').innerHTML = offersHtml($('offerList').dataset.side);
+    const notice=$('pixAvailability');
+    if (notice) {
+      const enabled=available(notice.dataset.kind);
+      notice.textContent=enabled ? 'Há ofertas no Mercado. A disponibilidade depende do valor.' :
+        'PIX indisponível. Aguardando ofertas no Mercado.';
+      for (const el of notice.closest('section').querySelectorAll('button')) {
+        if (!el.form?.hasAttribute('aria-busy')) el.disabled=!enabled;
+      }
+    }
+  }
+  let session;
+  function start() {
+    const owner = access.account;
+    if (session && session.owner.id===owner.id && session.owner.revision===owner.revision && engine) {
+      session.locked=false;
+      history();refresh();update();
+      return;
+    }
+    end();
+    const currentSession=session={owner,locked:false};
+    const unlocked=()=>session===currentSession && !currentSession.locked && access.account?.revision===owner.revision;
+    let previous = '',notice = '';
+    close = startEngine(owner,()=>session===currentSession,(e,err)=>{
+      if (session!==currentSession) return;
+      engine=e;
+      if (e && !currentSession.api) currentSession.api=listenApi(e,toast);
+      reason=err;
+      if (!unlocked()) return;
+      if (!engine) { update(); return; }
+      const v = e.state.orders.map(o=>o.id+status(o)).join()+'-'+(currentPrice(e)?.price||'');
+      if (previous!==v) {
+        history();
+        refresh();
+        previous=v;
+      }
+      const action = e.state.orders.find(o=>o.maker && !o.done && (o.credit&&!o.hashes || o.readyPix&&!o.paying));
+      if (action && notice!==action.id) { notice=action.id; toast('Autorize a operação pendente em Transferências.'); }
+      update();
+    },unlocked);
+  }
+  function end(automatic=false) {
+    leave();
+    if (automatic && session) {
+      engine?.cancelApi();
+      session.locked=true;
+      loading=null;
+      movements.length=0;
+      return;
+    }
+    session?.api?.();
+    session=null;
+    close?.();
+    close=null;
+    engine = reason = loading = null;
+    movements.length=0;
+  }
+  function error(err) {
+    const msg = err instanceof TypeError ? 'Não foi possível consultar o serviço. Verifique a conexão.' : err.message;
+    if ($('payError')) $('payError').textContent=msg;
+    else toast(msg,false);
+  }
+  async function execute(fn,next) {
+    if (loading) return;
+    if (!engine) return error(Error(reason || 'Pagamentos indisponíveis. Confira se a conta está aberta em outra aba.'));
+    const page=version, e=engine, token = loading={};
+    const button = document.querySelector('#screen form button.primary, #orderMain');
+    if (button) {button.disabled=true;button.form?.setAttribute('aria-busy','true');}
+    if ($('payError')) $('payError').textContent='Verificando…';
+    try {
+      const result = await e.run(()=>{ check(page===version);return fn(e); });
+      if (page===version && e===engine) next?.(result);
+    } catch (err) {
+      if (page===version && e===engine) {
+        if (current?.hashes || current?.paying) show(current);
+        error(err);
+      }
+    } finally {
+      if (button?.isConnected) {button.disabled=false;button.form?.removeAttribute('aria-busy');}
+      if (loading===token) loading=null;
+    }
+  }
+  const panel = (html,action=transferTab) => render(back(action)+'<section class="panel">'+html+errorBox+'</section>');
+  const pixAvailability = kind => {
+    queueMicrotask(update);
+    return `<p id="pixAvailability" role="status" data-kind="${kind}"></p>`;
+  };
+  function receivePage(method) {
+    const pix = method==='PIX';
+    panel(`<h2>Receber com ${method}</h2>${pix ? pixAvailability('receivePix') : ''}
+      <form data-submit="submitReceiveAmount" data-method="${method}"><label for="receiveValue">Valor a receber (R$)</label>
+      <input id="receiveValue" required inputmode="decimal" maxlength="24" placeholder="0,00"><button class="primary">Continuar</button></form>`,'selectTab|Receber');
+  }
+  function receive() {
+    const pix = $('receiveValue').form.dataset.method==='PIX', value=$('receiveValue').value;
+    execute(e=>pix?e.swap('receivePix',units(value,2)):invoiceBRL(e,units(value,2)),show);
+  }
+  function review(method,raw) {
+    const value = (raw || $('transferCode')?.value || '').trim();
+    if (!raw && pasted.has($('transferCode')) && value!==pasted.get($('transferCode')))
+      return error(Error('O código mudou após ser colado. Confira a origem e cole novamente.'));
+    if (method==='Zypay') return execute(e=>e.payInvoice(value),o=>{show(o);prepare();});
+    try {
+      const pix = pixCode(value);
+      panel(`<h2>Conferir PIX</h2>${row('Nome no código',pix.name)}${row('Chave ou localização',pix.key)}
+        <p>O código será compartilhado com o mediador para verificar o valor antes do envio de USDC.</p>
+        <form data-submit="pixRequest"><input type="hidden" id="pixString" value="${esc(value)}">
+        <label for="pixAmount">Valor do PIX (R$)</label><input id="pixAmount" inputmode="decimal" required
+          ${pix.cents?'readonly value="'+(pix.cents/100).toFixed(2).replace('.',',')+'"':''}>
+        <button class="primary">Buscar oferta</button></form>`,'codePage');
+      reviewed.set($('pixString'),value);
+    } catch(err) { error(err); }
+  }
+  function pixRequest() {
+    const code=$('pixString').value,value=$('pixAmount').value;
+    if (reviewed.get($('pixString'))!==code) return error(Error('O código mudou após a conferência. Leia novamente.'));
+    execute(async e=>{
+      const cents=units(value,2);
+      const repeat=await e.repeatPix(code);
+      if (repeat && !await ask('Pagar novamente?', 'Você já pagou este código estático. Confirme se deseja enviar mais '+brl(cents)+'.','Novo pagamento')) return;
+      check(access.account===e.account || access.account?.revision===e.account.revision);
+      return e.swap('payPix',cents,code,repeat);
+    },o=>{if(o){show(o);prepare();}});
+  }
+  function prepare() {
+    const o=current;
+    queueMicrotask(()=>execute(e=>e.review(o),q=>show(o,q)));
+  }
+  function show(o,q=null) {
+    if (!o) return;
+    const d=o.agreement?.data;
+    let html=`<h2>${kindName(o)}</h2><p id="orderStatus" role="status">${esc(status(o))}</p>`;
+    const rate=d?.price||o.price||currentPrice(engine)?.price;
+    const value=n=>paired(n,rate);
+    if (o.api) html+=row('Origem da solicitação','API Zypay');
+    if (o.kind!=='zypay' && d?.cents) html+=row('PIX',brl(d.cents));
+    if (rate) html+=row('Preço por USDC',price(rate));
+    if (o.authorization || d?.certificate) {
+      const c=o.authorization?.certificate || d.certificate;
+      html+=row('Versão e comissão',c.agree+' de '+c.external+' votos externos · '+c.decision)+
+        row('Testemunhas',c.nodes+' nó(s) e '+(c.external-c.nodes)+' bootstrap(s)');
+      const linked=suspiciousVotes(engine.state.orders);
+      if (linked) html+=row('Testemunhas recorrentes no histórico',String(linked)+' · seleção diversificada quando possível');
+    }
+    if (o.code) {
+      const p=pixCode(o.code);
+      html+=row('Nome no PIX',p.name)+row('Chave ou localização',p.key);
+    }
+    if (o.peer) {
+      html+=row('Nó P2P',o.peer);
+      html+=`<div id="orderReputation" data-settle="${engine.canSettle(o)}">${reputationHtml(o)}</div>`;
+    }
+    html+=row('Valor',value(d?.gross || o.gross))+row('Destino na Celo',d?.to || o.to);
+    if (!o.sender && d && !o.hashes) html+=row('Crédito mínimo',value(d.minimum));
+    if (o.kind==='zypay' && !o.archived && o.node && !o.peer && pending(o)) {
+      html+=codeBox(invoiceCode(o),'Código de transferência Zypay')+btn('writeNfc','Gravar em etiqueta NFC','secondary');
+    }
+    if (o.kind==='receivePix' && !o.archived && !o.maker && !o.hashes && !o.pixPaid && pending(o)) {
+      if (d.remainder) html+=o.pixChecked ?
+        '<p>Teste confirmado. Pague somente o restante de '+brl(d.cents-1)+' com o novo código.</p>':
+        '<p>Primeiro pague R$ 0,01. Após a confirmação, o código muda para o restante de '+brl(d.cents-1)+'. Não repita o PIX.</p>';
+      html+='<p>O PIX será recebido pelo mediador. Confira o beneficiário no banco. A entrega de USDC depende do mediador.</p>'+
+        codeBox(o.code,'PIX Copia e Cola');
+    }
+    if (o.kind==='payPix' && !o.maker && !o.hashes) html+='<p>'+payerWarning+'</p>';
+    if (!o.hashes) html+=row('Validade',when(o.expires));
+    if (q) {
+      html+=row('Saldo disponível',value(q.available))+row('Comissão de 0,5%',value(q.commission))+
+        row('Carteira da comissão',commissionAddress)+row('Gás máximo',value(q.cost))+row('Líquido no destino',value(q.net))+
+        row('Débito máximo',value(q.required))+(q.probeTag?
+          '<p>Três envios na Celo. Primeiro, 0,000001 USDC já incluído no líquido. Após os dois nós confirmarem o teste, seguem o restante e a comissão. O teste não garante a entrega do PIX.</p>':
+          '<p>São dois envios na Celo. Um deles pode falhar. A sobra do gás fica na sua carteira.</p>');
+    }
+    const payout = o.readyPix && !o.queuedPix && !o.paying && !o.done;
+    if (o.kind==='payPix' && !o.paying && !o.done) html+='<p>A finalização da Celo pode levar dezenas de minutos. O código PIX deve continuar válido. O envio autorizado pode continuar com a tela bloqueada.</p>';
+    if (o.queuedPix) html+=btn('cancelQueuedPix','Cancelar autorização pendente','secondary');
+    const count=o.plan?.limits.length||o.hashes?.length;
+    if (count===3) html+=row('Hash do teste',o.hashes[0]);
+    if (o.hashes) html+=row('Crédito líquido',value(o.failed==='principal'?o.partial||0:o.net))+
+      (o.hashes[count-2]?row('Hash do envio',o.hashes[count-2]):'')+
+      (o.hashes[count-1]?row('Hash da comissão',o.hashes[count-1]):'');
+    if (o.needsSigner) html+=row('Comissão',value(o.plan.commission))+row('Carteira da comissão',commissionAddress)+
+      row('Débito máximo da ordem',value(o.plan.required))+row('Etapas já assinadas',o.txs.length+' de '+count);
+    if (o.end) html+=row('Identificador PIX',o.end)+(o.maker?'':'<p>O mediador informou o pagamento. Confira o crédito no banco de destino.</p>');
+    if (o.done) html+=row('Assinaturas','2 de 2')+row('Conclusão',when(o.done));
+    if (!o.done && !o.failed && o.peer && engine.canSettle(o)) {
+      if (engine.apiPermit?.id===o.id) {
+        html+='<p id="apiWaiting">Aguardando confirmação pela API até '+when(engine.apiPermit.plan.until)+'.</p>'+
+          btn('cancelApi','Cancelar autorização da API','secondary');
+      } else if (payout || q || o.needsSigner) {
+        const high=o.estimate>5000 || elevated(d);
+        if (high && !access.account.protected) html+='<p>Cadastre uma senha de transações em Configurações → Carteira antes de autorizar este valor.</p>';
+        html+=`<form data-submit="authorizePayment">${field('payPassword','Senha da conta','Confirme sua senha','password')}
+          ${high?field('paySecond','Senha de transações','Confirme sua senha de transações','password'):''}
+          ${q && d.audit===1?'<label><input type="checkbox" id="shareCommission" style="width:auto;height:auto"> Compartilhar a prova da comissão para os limites do Mercado. O hash público permite associar os nós à carteira pagadora e estimar o valor.</label>':''}
+          ${q && o.api?'<label><input id="apiConsent" type="checkbox" style="width:auto;height:auto"> Aguardar a API confirmar esta ordem até '+when(q.until)+'</label>':''}
+          <button class="primary">${payout?'Autorizar pagamento PIX':o.needsSigner?'Retomar assinatura':q&&o.api?'Autorizar envio':'Assinar e enviar USDC'}</button></form>`;
+      }
+      if (engine.apiPermit?.id!==o.id && o.sender && !o.hashes && pending(o) && (o.kind!=='receivePix'||o.credit))
+        html+=btn('prepareOrder',q?'Atualizar cotação':'Conferir valor e taxas',q?'secondary':'primary');
+      html+=btn('refreshOrder','Consultar andamento','secondary');
+    }
+    if (canStop(o)) html+=btn('stopAfterTest','Encerrar após o teste','secondary');
+    if (o.peer && !o.reportedAt && !engine.stats.get(o.peer)?.conflict) {
+      const publicReport=o.block || o.peerLink || o.link?.data.node===o.peer;
+      if (o.peerLink?.data.terms) html+=`<details><summary>Publicar relato de possível fraude</summary>
+        <p>Opcional. Ao confirmar, os IDs dos nós, a negociação, sua carteira, o valor e o relato serão públicos. Cópias podem continuar na rede. Não inclua dados pessoais, chaves PIX, senhas ou credenciais.</p>
+        <label for="caseText">Descrição do ocorrido</label><textarea id="caseText" rows="4" maxlength="400" style="width:100%"></textarea>
+        <label><input style="width:auto;height:auto" id="caseConsent" type="checkbox"> Autorizo a publicação desses dados</label></details>`;
+      if (publicReport || !o.failed) html+=btn('reportFailure',publicReport?'Reportar falha':'Registrar falha local','link');
+    }
+    if (!o.done && !o.failed) html+='<p role="alert" id="orderError">'+esc(o.error||'')+'</p>';
+    panel(html);
+    current=o;
+    quote=q;
+  }
+  function authorize() {
+    const pass=$('payPassword').value, o=current, q=quote;
+    const second=$('paySecond')?.value;
+    if ($('paySecond')) $('paySecond').value='';
+    $('payPassword').value='';
+    const share=$('shareCommission')?.checked===true;
+    if (q && o.api && $('apiConsent')?.checked)
+      return execute(e=>e.approveApi(o,q,pass,second,share),()=>show(o));
+    execute(e=>o.needsSigner?e.resume(o,pass,second):q?e.pay(o,q,pass,second,share):e.payout(o,pass,second),()=>show(o));
+  }
+  async function nfc(write) {
+    try {
+      check('NDEFReader' in window,'Web NFC indisponível neste navegador. Use QR Code ou o código manual.');
+      const reader=new NDEFReader();
+      controller?.abort();
+      controller=new AbortController();
+      const {signal}=controller;
+      $('payError').textContent='Aproxime uma etiqueta NFC compatível.';
+      if (write) {
+        check(current?.node && !current.peer && pending(current), 'Cobrança indisponível.');
+        await reader.write(invoiceCode(current),{signal,overwrite:false});
+        if (!signal.aborted) $('payError').textContent='Código gravado. Aguardando o pagador.';
+      } else {
+        reader.onreading=({message})=>{
+          if (signal.aborted) return;
+          const record=message.records.find(r=>r.recordType==='text');
+          if (!record) return error(Error('Etiqueta sem código Zypay.'));
+          controller.abort();
+          review('Zypay',new TextDecoder().decode(record.data));
+        };
+        reader.onreadingerror=()=>error(Error('Não foi possível ler a etiqueta NFC.'));
+        await reader.scan({signal});
+      }
+    } catch (err) { if (err.name!=='AbortError') error(err); }
+  }
+  function offersHtml(side) {
+    const other=engine?.mesh.offers().filter(o=>o.side===side).sort((a,b)=>a.price-b.price) || [];
+    const own=engine?.state.offers.filter(o=>!o.closed && o.expires>Date.now()) || [];
+    const offer = (o,mine)=>`<div class="market-order compact-order"><div class="compact-person">
+      <b>${mine?'Minha oferta de '+o.side.toLowerCase():'Nó '+o.node.slice(0,12)}</b><small>${usdc(o.qty)}</small></div>
+      <div class="compact-price"><strong>${price(o.price)}</strong><small>${brl(Number(BigInt(o.qty)*BigInt(o.price)/10000000000n))}</small></div>
+      ${mine?btn('marketCancel|'+o.id,'Cancelar','market-outline'):btn(o.side==='Venda'?'receivePage|PIX':'selectMethod|PIX',o.side==='Venda'?'Receber PIX':'Pagar PIX','market-outline')}</div>`;
+    const limit=engine?'<p>Seu limite atual por negociação é '+brl(pixLimit(engine.state,engine.me,engine.stats.get(engine.me)))+
+      '</p>':'';
+    return limit+own.map(o=>offer(o,true)).join('')+(other.length ? other.map(o=>offer(o,false)).join(''):'<p>Sem ofertas disponíveis.</p>');
+  }
+  function marketReview(side) {
+    const qty=$('marketQty').value,unit=$('marketPrice').value;
+    execute(async e=>{
+      const n=units(qty),p=units(unit);
+      const confirmed=await ask('Publicar oferta de '+side.toLowerCase()+'?',
+        usdc(n)+' a '+price(p)+' por USDC. A oferta atende uma operação em até 15 minutos.','Publicar');
+      if (confirmed) await e.createOffer(side,n,p);
+      return confirmed;
+    },ok=>{if(ok){$('marketQty').form.reset();$('marketTotal').textContent=brl(0);toast('Oferta publicada.');}
+      if ($('payError')) $('payError').textContent='';});
+  }
+  return {start,end,leave,review,receivePage,receive,pendingHtml,offersHtml,pixAvailability,marketReview,
+    engine:()=>engine,
+    balance:async()=>balance(access.account.address),
+    valuation(amount,lastPrice) {
+      const rate=currentPrice(engine) || (lastPrice ? {price:lastPrice} : null);
+      return {brl:rate||amount===0 ? brl(centsFor(amount,rate?.price||0)):'Cotação indisponível',
+        usdc:usdc(amount),price:rate?.price,source:rate?.source||''};
+    },
+    exchange:()=>exchange(engine),
+    forms:{authorizePayment:authorize,pixRequest},
+    actions:{
+      cancelApi:()=>{engine.cancelApi();show(current);},
+      enableNfc:()=>nfc(false),writeNfc:()=>nfc(true),
+      prepareOrder:prepare,showOrder:id=>show(engine?.order(id)),
+      cancelQueuedPix:()=>{
+        const o=current;
+        execute(e=>{
+          check(o.queuedPix && !o.paying,'Consulte o andamento do PIX.');
+          e.payouts.delete(o.id);o.queuedPix=false;
+        },()=>show(o));
+      },
+      stopAfterTest:async()=>{
+        const o=current;
+        if (await ask('Encerrar após o teste?','O teste e o gás são irreversíveis. Só é possível encerrar enquanto o restante ainda aguarda a confirmação do outro nó.','Encerrar') && current===o)
+          execute(e=>e.stopAfterTest(o),()=>show(o));
+      },
+      refreshOrder:()=>{const o=current;execute(e=>e.advance(o),()=>show(o));},
+      marketCancel:id=>execute(e=>e.cancelOffer(id),()=>{ $('payError').textContent='';update(); }),
+      reportFailure:async()=>{
+        const o=current;
+        const report=o.block || o.peerLink || o.link?.data.node===o.peer;
+        const description=$('caseConsent')?.checked?$('caseText').value.trim().replace(/\s+/g,' '):undefined;
+        if (description!==undefined && description.length<5) return error(Error('Descreva o ocorrido em pelo menos 5 caracteres.'));
+        if (await ask(description?'Publicar relato de possível fraude?':report?'Reportar falha?':'Registrar falha local?',
+          (description?'Serão publicados o relato, os IDs, o valor e a carteira '+access.account.address+'. ':
+          report?'A rede receberá uma denúncia assinada com os IDs dos nós e da negociação. ':'')+
+          'Cada negociação conta uma vez. Três falhas consecutivas com o mesmo nó bloqueiam novas negociações neste perfil. Uma transferência concluída zera a sequência.','Confirmar') && current===o)
+          execute(e=>e.reportFailure(o,description),()=>show(o));
+      },
+      copyReceive:async()=>{
+        const code=current?.kind==='zypay'?invoiceCode(current):current?.code;
+        if (!code || code!==$('receiveCode')?.value) return error(Error('Código alterado. Cópia bloqueada.'));
+        try {
+          await navigator.clipboard.writeText(code);
+          let copy;
+          try {copy=await navigator.clipboard.readText();} catch {}
+          if (copy!==undefined && code!==copy) return error(Error('A área de transferência mudou. Descarte a cópia.'));
+          toast(copy===undefined?'Copiado. Confira o código no destino.':'Código copiado e conferido.');
+        }
+        catch { $('receiveCode')?.select(); toast('Selecione e copie o código.',false); }
+      }
+    }
+  };
+}

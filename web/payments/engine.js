@@ -1,0 +1,787 @@
+import { authorizeWallet } from '../auth/accounts.js';
+import { orderSigner } from './signer.js';
+import { exchange,centsFor } from './prices.js';
+import { checkLimit,pixLimit } from './risk.js';
+import { signingContext } from '../p2p/store.js';
+import { bank } from './pix.js';
+import * as celo from './celo.js';
+import { Mesh, connected } from './mesh.js';
+import { signed, verify, journal, lockKey, validateBlock } from './journal.js';
+import { migrateReports, reputation } from './reputation.js';
+import { collect, certify, checkCertificate } from './vote.js';
+import { present, verifyInstallation } from './installation.js';
+import { address, check, candidates, convert, digest, fee, valid, uuid, pixCode, parseInvoice, invoiceCode,commissionAddress } from './rules.js';
+
+const life = 900000;
+const expiry = () => Date.now()+life;
+const stale = 'Cobrança expirada ou já usada.';
+const wait = 'Mantenha os dois aplicativos abertos e conectados.';
+const now = () => Date.now();
+const old = o => o.expires <= now() && !o.txs && !o.hashes && !o.credit;
+export const canStop=o=>o.kind==='payPix' && o.sender && o.txs && (o.plan || o.txs.length===3) && !o.probeAck &&
+  !o.txs[1]?.attempts && !o.txs[1]?.sent;
+export const pending = o => !o.done && !o.failed && (!old(o) || o.kind === 'receivePix' && o.ref);
+export function status(o) {
+  if (o.archived && !o.done && !o.failed) return 'Ordem restaurada. Concilie os comprovantes antes de repetir.';
+  if (o.done) return 'Concluído';
+  if (o.failed) return o.error;
+  if (o.needsSigner) return 'Confirme a senha para assinar as próximas etapas desta ordem.';
+  if (o.queuedPix) return 'PIX autorizado. Aguardando a finalização dos blocos na Celo.';
+  if (o.paying && !o.payout) return 'PIX sem resposta. Confira o extrato da instituição antes de qualquer ação.';
+  if (o.payout && !o.end) return 'Aguardando confirmação do PIX pela instituição';
+  if (o.readyPix && !o.end) return 'USDC recebido. O PIX só será enviado após a finalização na Celo.';
+  if (o.pilot && !o.hashes && !old(o)) return 'Teste confirmado. Aguardando o restante em USDC';
+  if (canStop(o) && o.expires<=now()) return 'Prazo encerrado após o teste. O restante não será enviado.';
+  if (o.txs && o.kind!=='zypay' && !o.probeAck) return 'Aguardando confirmação do teste de 0,000001 USDC pelos dois nós';
+  if (o.txs && !o.txs.at(-1).sent) return 'Envio em andamento. Comissão ainda não confirmada.';
+  if (o.confirmed && o.kind==='payPix') return 'USDC confirmado. Aguardando o PIX e o recibo do mediador.';
+  if (o.hashes) return 'Aguardando a confirmação na Celo e as duas assinaturas';
+  if (o.credit) return 'PIX recebido. Autorize o envio de USDC.';
+  if (old(o)) return 'Prazo encerrado. Confira o extrato antes de gerar outra cobrança.';
+  if (o.kind==='receivePix' && o.agreement?.data.remainder) {
+    if (o.pixPaid) return 'PIX confirmado pelo mediador. Aguardando USDC';
+    return !o.pixChecked ? 'Aguardando o PIX de teste de R$ 0,01' : 'Teste confirmado. Aguardando o PIX restante';
+  }
+  if (o.kind === 'receivePix') return o.maker ? 'Aguardando o PIX na instituição' : 'Aguardando o PIX e o envio de USDC pelo mediador';
+  if (o.sender) return 'Aguardando sua autorização';
+  return 'Cobrança pendente';
+}
+
+export function startEngine(account,active,notify,unlocked) {
+  const ctl = new AbortController();
+  const validSession = () => !ctl.signal.aborted && active();
+  navigator.locks.request(lockKey(account.id), {signal:ctl.signal}, async () => {
+    const db = await journal(account.id);
+    let e, handle;
+    try {
+      let identity;
+      for (let i=0;i<80 && validSession();i++) {
+        identity = (await signingContext().catch(()=>null))?.identity;
+        if (identity && identity.id === window.ZypayP2P.getState().id) break;
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+      if (!validSession()) return;
+      check(identity?.id && identity.id === window.ZypayP2P.getState().id,'Identidade P2P indisponível.');
+      e = new Engine(account,identity,db,validSession,notify);
+      e.unlocked=unlocked;
+      e.changed();
+      handle = setInterval(()=>e.tick(),10000);
+      e.tick();
+      await new Promise(resolve=>ctl.signal.addEventListener('abort',resolve,{once:true}));
+    } finally {
+      clearInterval(handle);
+      if (e) {
+        e.revoke();
+        e.mesh.stop();
+        for (const task of e.mesh.waiting.values()) task.fail(Error('Sessão encerrada.'));
+        await e.queue;
+      }
+      db.close();
+    }
+  }).catch(err=>{ if (validSession()) notify(null,err.message); });
+  return () => ctl.abort();
+}
+
+export class Engine {
+  constructor(account,identity,db,active,notify) {
+    this.account = account;
+    this.identity = identity;
+    this.me = identity.id;
+    this.state = db.state;
+    this.active = active;
+    this.guard=async()=>{
+      try {await db.guard();}
+      catch (err) {this.broken=true;this.revoke();throw err;}
+    };
+    this.unlocked=active;
+    this.signers=new Map();
+    this.payouts=new Map();
+    for (const order of this.state.orders) {
+      order.queuedPix=false;
+      order.needsSigner=!!(order.plan && order.txs && order.txs.length<order.plan.limits.length);
+    }
+    this.changed = () => { if (active()) notify(this); };
+    this.save = async () => {
+      try { this.saved=db.save(); await this.saved; }
+      catch (err) { this.broken = true; throw err; }
+      this.changed();
+    };
+    migrateReports(this.state,this.me);
+    this.updateReputation();
+    this.queue = Promise.resolve();
+    this.mesh = new Mesh(this);
+  }
+  assert() {
+    check(this.active() && !this.broken && address(this.account.address),'Sessão ou armazenamento indisponível.');
+  }
+  revoke() {
+    this.cancelApi();
+    for (const signer of this.signers.values()) signer.close();
+    this.signers.clear();
+    this.payouts.clear();
+  }
+  dropSigner(o) {
+    this.signers.get(o.id)?.close();
+    this.signers.delete(o.id);
+    delete o.needsSigner;
+  }
+  run(fn) {
+    const result = this.queue.then(()=>{this.assert();return fn();});
+    this.queue = result.catch(()=>{});
+    return result;
+  }
+  order(id) { return this.state.orders.find(o=>o.id===id); }
+  async presentation(id,node,client) {
+    const provider=client===this.me?node:this.me;
+    const [ballot,device]=await Promise.all([collect(id,client,provider,'',this),present(this.account,id,this.me,node)]);
+    const declaration=await signed(this.identity,{type:'commission',rule:'Zypay2/Celo/fee-1',
+      id,node:this.me,other:node,wallet:commissionAddress});
+    return {ballot,device,declaration};
+  }
+  async checkCommission(declaration,id,node) {
+    const statement=await verify(declaration,'commission');
+    check(statement.rule==='Zypay2/Celo/fee-1' && statement.id===id && statement.node===node &&
+      statement.other===this.me && address(statement.wallet));
+    if (statement.wallet.toLowerCase()!==commissionAddress.toLowerCase()) {
+      await this.mesh.proof([declaration]);
+      throw Error('Negociação bloqueada. A assinatura do outro nó indica uma carteira de comissão diferente.');
+    }
+  }
+  async checkPeer(record,id,node,wallet) {
+    const remote=await verifyInstallation(record,id,node,this.me,wallet);
+    check(!this.state.orders.some(o=>this.blocked.has(o.peer) && o.remote &&
+      (o.remote.device===remote.device || o.remote.wallet===remote.wallet)),
+      'Instalação ou carteira vinculada a um nó bloqueado neste perfil.');
+    return remote;
+  }
+  async link(o) {
+    const {gross,cents}=o.agreement.data;
+    const terms=await digest([o.id,o.peer,o.remote.wallet,gross,cents]);
+    return signed(this.identity,{type:'link',node:this.me,other:o.peer,id:o.id,hash:o.tag,terms});
+  }
+  async verifyLink(o,record) {
+    const d=await verify(record,'link'),{gross,cents}=o.agreement.data;
+    check(d.node===o.peer && d.other===this.me && d.id===o.id && d.hash===o.tag &&
+      d.terms===await digest([o.id,this.me,this.account.address.toLowerCase(),gross,cents]));
+    o.peerLink=record;
+  }
+  updateReputation() {
+    const {stats,blocked}=reputation(this.state);
+    this.stats=stats;
+    this.blocked=blocked;
+  }
+  async saveReputation() {
+    this.updateReputation();
+    await this.save();
+  }
+  // Uma restrição a novas negociações não deve impedir a conciliação de
+  // envios autorizados ou a entrega do USDC de um PIX já emitido.
+  canSettle(o) {
+    return !o.archived && (!this.blocked.has(o.peer) || (!this.stats.get(o.peer)?.conflict &&
+      (!!o.hashes || o.kind==='receivePix')));
+  }
+  async createOffer(side,qty,price) {
+    check(['Compra','Venda'].includes(side) && valid(qty) && valid(price));
+    const provider = await bank(this.account.id);
+    const cents = Number(BigInt(qty)*BigInt(price)/10000000000n);
+    check(valid(cents) && cents <= 9999999999,'Valor total da oferta inválido.');
+    checkLimit(this.state,this.me,this.stats.get(this.me),cents);
+    check(cents<=5000 || this.account.protected,'Cadastre a senha de transações antes de oferecer mais de R$ 50.');
+    check(!this.state.offers.some(o=>!o.closed && o.side===side && o.expires>now()),
+      'Cancele a oferta anterior deste tipo.');
+    if (side === 'Venda') check(await celo.balance(this.account.address) >= qty+fee(qty),'Saldo USDC insuficiente.');
+    else await provider.funds(cents);
+    this.assert();
+    const offer = {id:crypto.randomUUID(),side,qty,price,expires:expiry(),binding:provider.binding};
+    this.state.offers = this.state.offers.filter(o=>!o.closed && o.expires>now());
+    this.state.offers.push(offer);
+    await this.save();
+    await this.mesh.announce(offer);
+  }
+  async cancelOffer(id) {
+    const o = this.state.offers.find(o=>o.id===id && !o.closed);
+    check(o,stale);
+    o.closed = true;
+    await this.save();
+    await this.mesh.announce(o,true);
+  }
+  async invoice(gross,rate={},api) {
+    check(valid(gross) && fee(gross)<gross,'O valor não cobre a comissão.');
+    this.assert();
+    check(this.unlocked());
+    const o = {kind:'zypay',id:crypto.randomUUID(),node:this.me,to:this.account.address,gross,expires:expiry(),created:now(),...rate,api};
+    this.state.orders.unshift(o);
+    await this.save();
+    return o;
+  }
+  async payInvoice(code,api) {
+    const inv = parseInvoice(code);
+    check(inv.node!==this.me && inv.to.toLowerCase()!==this.account.address.toLowerCase(),
+      'Esta cobrança é deste nó ou desta carteira. Use o código do destinatário em outro dispositivo.');
+    const previous=this.order(inv.id);
+    if (previous) {
+      check(previous.kind==='zypay' && previous.sender && previous.peer===inv.node &&
+        previous.agreement && invoiceCode(previous.agreement.data)===code,'O código diverge da cobrança registrada.');
+      check(!previous.archived,'Cobrança restaurada. Confira os comprovantes antes de tentar novamente.');
+      check(!previous.done,'Esta cobrança já foi paga. Consulte o extrato.');
+      check(!previous.failed && !previous.hashes && !previous.txs && !previous.paying,
+        'Esta cobrança já tem uma tentativa de envio. Consulte o andamento antes de continuar.');
+      check(!api && !previous.api,'Esta cobrança já foi registrada. Consulte a operação original.');
+      check(this.unlocked() && this.canSettle(previous),'A negociação está bloqueada.');
+    }
+    const local=await exchange(this);
+    const estimate=centsFor(inv.gross,local.price);
+    check(!inv.cents || Math.abs(inv.cents-estimate)<=Math.max(1,inv.cents*0.05),
+      'A cotação da cobrança diverge do mercado. Peça um novo código.');
+    check(Math.max(estimate,inv.cents||0)<=5000 || this.account.protected,
+      'Cadastre a senha de transações para enviar mais de R$ 50.');
+    if (previous) {
+      await this.checkTerms(previous);
+      previous.estimate=Math.max(previous.estimate||0,estimate);
+      await this.confirmLink(previous);
+      return previous;
+    }
+    const request = {id:inv.id,kind:'zypay',wallet:this.account.address,cents:inv.cents||0,price:inv.price||0,invoice:await digest(code),
+      ...await this.presentation(inv.id,inv.node,this.me)};
+    const result = await this.mesh.request(inv.node,inv.id,'open',request);
+    return this.accept(inv.node,request,result,inv,api,estimate);
+  }
+  async repeatPix(code) {
+    const hash=await digest(code);
+    const parsed=pixCode(code);
+    const matches=this.state.orders.filter(o=>o.kind==='payPix' && !o.maker && o.agreement?.data.pix===hash);
+    check(!matches.some(o=>pending(o) || o.failed==='commission'),
+      'Já existe uma transferência para este código. Confira o extrato.');
+    const paid=matches.some(o=>o.done);
+    check(!paid || !parsed.unique,'Esta cobrança PIX já foi paga.');
+    return paid;
+  }
+  async swap(kind,cents,code='',repeat=false,api) {
+    check(['payPix','receivePix'].includes(kind) && valid(cents));
+    check(kind!=='receivePix' || cents>1,'O recebimento exige pelo menos R$ 0,02 para o teste PIX.');
+    if (kind === 'payPix') {
+      const value = pixCode(code).cents;
+      check(cents<=5000 || this.account.protected,'Cadastre a senha de transações para pagamentos acima de R$ 50.');
+      check(!await this.repeatPix(code) || repeat,'Confirme o novo uso do código PIX.');
+      check(!value || value===cents,'Valor do PIX divergente.');
+      check(!this.state.orders.some(o=>o.code===code && pending(o)),'Já existe um pagamento pendente para este código.');
+    }
+    const side = kind === 'payPix' ? 'Compra' : 'Venda';
+    const offers = candidates(this.mesh.offers(),side,cents,this.blocked);
+    check(offers.length,'Sem oferta que cubra o valor integral deste PIX.');
+    for (const offer of offers) {
+      if (this.state.orders.some(o=>this.blocked.has(o.peer) && o.remote?.wallet===offer.wallet.toLowerCase())) continue;
+      const req = {kind,id:crypto.randomUUID(),wallet:this.account.address,cents,code,offer:offer.id,price:offer.price};
+      if (cents>pixLimit(this.state,offer.node,this.stats.get(offer.node))) continue;
+      Object.assign(req,await this.presentation(req.id,offer.node,this.me));
+      let result;
+      try { result = await this.mesh.request(offer.node,offer.id,'open',req); }
+      catch { this.assert(); continue; }
+      return this.accept(offer.node,req,result,offer,api);
+    }
+    throw Error('Nenhum mediador confirmou a operação. Verifique o código, os saldos e a conexão.');
+  }
+  async accept(node,r,{agreement,code,link,device,ballot,declaration},source,api,estimate) {
+    await this.checkCommission(declaration,r.id,node);
+    const d = await verify(agreement,'agreement');
+    const incoming = r.kind === 'receivePix', normal = r.kind === 'zypay';
+    const remote = normal ? source.to : source.wallet;
+    check(d.node===node && d.id===r.id && d.kind===r.kind && d.client===this.me && d.expires>now() &&
+      d.expires<=expiry()+60000 && d.from===(incoming ? remote : r.wallet) && d.to===(incoming ? r.wallet : remote) &&
+      d.gross===(normal ? source.gross : convert(r.cents,r.price)) && d.cents===(r.cents||0) &&
+      d.price===(r.price||0) && d.offer===(r.offer||'') && d.pix===await digest(code) &&
+      (incoming ? pixCode(code).cents===1 && /^[a-f0-9]{64}$/.test(d.remainder) : code===(r.code||'')) &&
+      d.probe===(normal?0:1) && d.audit===1 && valid(d.minimum) &&
+      (normal ? d.expires===source.expires : d.offer===source.id) && !this.order(r.id));
+    check(incoming ? d.minimum===d.gross : d.minimum<=d.gross-fee(d.gross));
+    this.assert();
+    const evidence=await certify(r.id,this.me,node,r.kind,r.ballot,ballot);
+    if (!normal) checkLimit(this.state,node,this.stats.get(node),d.cents,evidence);
+    check(await digest(evidence)===await digest(d.certificate),'A votação divergiu. Nenhum envio foi autorizado.');
+    const identity=await this.checkPeer(device,r.id,node,remote);
+    const tag = await digest(d);
+    const o = {id:r.id,created:now(),kind:r.kind,expires:d.expires,agreement,peer:node,code,sender:!incoming,api,estimate,
+      ballots:[r.ballot,ballot],declaration,
+      tag,remote:identity};
+    await this.verifyLink(o,link);
+    o.link=await this.link(o);
+    // O mesmo recibo assinado deve sobreviver à perda da resposta do destinatário.
+    // Uma nova assinatura para o mesmo acordo não é uma repetição válida do ACK.
+    if (normal) o.pendingAck=true;
+    else check(await this.mesh.request(node,r.id,'ack',{id:r.id,tag,link:o.link})===true);
+    this.state.orders.unshift(o);
+    await this.save();
+    if (normal) await this.confirmLink(o);
+    return o;
+  }
+  async confirmLink(o) {
+    if (!o.pendingAck) return;
+    check(o.kind==='zypay' && o.sender && pending(o) && !o.txs && !o.hashes && this.canSettle(o));
+    check(await this.mesh.request(o.peer,o.id,'ack',{id:o.id,tag:o.tag,link:o.link})===true,wait);
+    delete o.pendingAck;
+    await this.save();
+  }
+  async open(from,r) {
+    check(this.unlocked(),'Entre novamente para aceitar uma nova negociação.');
+    check(!this.blocked.has(from),'Nó bloqueado para novas negociações.');
+    const {id,kind,wallet} = r;
+    const normal = kind === 'zypay', sell = kind === 'receivePix';
+    const oldOrder = this.order(id);
+    check(address(wallet) && wallet.toLowerCase()!==this.account.address.toLowerCase() && uuid(id));
+    check(normal || sell || kind==='payPix');
+    await this.checkCommission(r.declaration,id,from);
+    let offer,provider,charge,gross,cents=0,price=0,code='',expires=expiry();
+    if (normal) {
+      check(oldOrder?.node===this.me && !oldOrder.archived && oldOrder.kind===kind && !oldOrder.done && !old(oldOrder) &&
+        r.invoice===await digest(invoiceCode(oldOrder)),stale);
+      check(!oldOrder.peer || oldOrder.peer===from && oldOrder.agreement.data.from===wallet &&
+        !oldOrder.hashes && !oldOrder.peerLink,stale);
+      ({gross,expires}=oldOrder);
+      cents=oldOrder.cents||0;
+      price=oldOrder.price||0;
+      check(cents===(r.cents||0) && price===(r.price||0),stale);
+    } else {
+      check(!oldOrder && valid(r.cents) && r.cents<=9999999999 && uuid(r.offer) && (!sell || r.cents>1));
+      offer = this.state.offers.find(o=>o.id===r.offer && o.price===r.price && !o.closed && o.expires>now());
+      check(offer?.side===(sell?'Venda':'Compra'),stale);
+      price = offer.price;
+      cents = r.cents;
+      check(cents<=5000 || this.account.protected,'Oferta sem autorização de valor elevado.');
+      gross = convert(cents,price);
+      check(gross<=offer.qty);
+      provider = await bank(this.account.id,offer.binding);
+      if (!sell) code = r.code;
+    }
+    const remote=await this.checkPeer(r.device,id,from,wallet);
+    const {device,ballot,declaration}=await this.presentation(id,from,from);
+    const certificate=await certify(id,from,this.me,kind,r.ballot,ballot);
+    if (!normal) checkLimit(this.state,this.me,this.stats.get(this.me),cents,certificate);
+    if (!normal && !sell) {
+      const pix=await digest(code);
+      const unique=pixCode(code).unique;
+      check(!this.state.orders.some(item=>item.maker && item.kind==='payPix' && item.agreement?.data.pix===pix &&
+        (pending(item) || unique && item.paying)),'Código PIX reservado ou já utilizado.');
+      const expiresAt=await provider.decode(code,cents);
+      check(!expiresAt || expiresAt>now()+30*60000,'Código PIX com validade insuficiente para a liquidação.');
+      await provider.funds(cents);
+    }
+    const base = {type:'agreement',node:this.me,client:from,id,kind,expires,offer:offer?.id || '',
+      from:sell ? this.account.address : wallet,to:sell ? wallet : this.account.address,gross,cents,price,
+      probe:normal?0:1,audit:1,certificate};
+    const q = await celo.quote(base,await digest(base));
+    let trial;
+    if (sell) {
+      this.assert();
+      trial = await provider.create(1,crypto.randomUUID());
+      code = trial.code;
+      check(pixCode(code).cents===1,'A instituição não aceitou o PIX de teste.');
+      this.assert();
+      charge = await provider.create(cents-1,id);
+      check(!this.state.orders.some(item=>[item.trial,item.ref].some(ref=>ref===charge.ref || ref===trial.ref)),
+        'A instituição reutilizou uma cobrança PIX.');
+      check(charge.ref!==trial.ref && code!==charge.code && pixCode(charge.code).cents===cents-1,
+        'A cobrança PIX não tem o valor combinado.');
+      base.remainder=await digest(charge.code);
+    }
+    check(expires>now() && connected(from),stale);
+    const d = {...base,pix:await digest(code),minimum:q.net};
+    const agreement = await signed(this.identity,d);
+    const o = oldOrder || {id,kind,created:now(),expires};
+    Object.assign(o,{peer:from,agreement,code,sender:sell,tag:await digest(d),maker:!normal,declaration:r.declaration,
+      binding:provider?.binding,ref:charge?.ref,trial:trial?.ref,remainder:charge?.code,remote,ballots:[r.ballot,ballot]});
+    o.link = await this.link(o);
+    if (offer) {
+      offer.closed = true;
+      this.state.orders.unshift(o);
+    }
+    await this.save();
+    if (offer) await this.mesh.announce(offer,true);
+    return {agreement,code,link:o.link,device,ballot,declaration};
+  }
+  async respond(from,action,r) {
+    if (action==='open') return this.open(from,r);
+    const o = this.order(r.id);
+    check(o?.peer===from && !o.archived && o.tag===r.tag && o.agreement && !this.stats.get(from)?.conflict);
+    const d = o.agreement.data;
+    if (action==='ack') {
+      check(o.remote && !o.done && !o.failed);
+      if (o.peerLink) return o.peerLink.signature===r.link?.signature;
+      await this.verifyLink(o,r.link);
+      await this.save();
+      return true;
+    }
+    if (action==='pixStage') {
+      check(o.peerLink && o.maker && o.kind==='receivePix' && d.remainder);
+      // Liberar apenas depois de persistir a confirmação do primeiro PIX.
+      await this.saved;
+      this.assert();
+      return {tag:o.tag,code:o.pixChecked && !o.credit && !old(o)?o.remainder:'',paid:!!o.credit};
+    }
+    check(!o.sender);
+    if (action==='ready' || action==='probe') {
+      // Um PIX já creditado continua criando obrigação de entrega após expirar o QR.
+      check((!d.certificate || o.peerLink) && this.canSettle(o) && !o.hashes && (!old(o) || o.kind==='receivePix' || action==='probe') &&
+        valid(r.net) && r.net>=d.minimum && r.net<=d.gross);
+      if (action==='ready') {
+        await this.checkTerms(o);
+        const ballot=await collect(o.id,from,this.me,o.tag,this);
+        const certificate=await certify(o.id,from,this.me,o.kind,r.ballot,ballot,o.tag);
+        if (o.kind==='payPix') checkLimit(this.state,this.me,this.stats.get(this.me),d.cents,certificate);
+        o.authorization={ballots:[r.ballot,ballot],certificate};
+        await this.save();
+      }
+      if (action==='probe') {
+        check(o.kind!=='zypay' && o.authorization && (!o.pilot || o.pilot===r.hashes[0]));
+        if (!await celo.confirmed(d,o.tag,r.net,r.hashes,1)) return {};
+        o.pilot=r.hashes[0];
+        await this.save();
+      }
+      if (o.kind==='payPix') {
+        const p = await bank(this.account.id,o.binding);
+        await p.decode(o.code,d.cents);
+        await p.funds(d.cents);
+      }
+      return {tag:o.tag,net:r.net,pilot:o.pilot,
+        ...(action==='ready'?{ballot:o.authorization.ballots[1],certificate:o.authorization.certificate}:{})};
+    }
+    if (action==='finish') {
+      check(o.signature && r.block?.[0]?.signature===o.signature.signature);
+      await validateBlock(r.block);
+      await this.complete(o,r.block);
+      return true;
+    }
+    check(action==='confirm' && valid(r.net) && r.net>=d.minimum &&
+      (o.kind==='receivePix' ? r.net===d.gross : r.net<=d.gross-fee(d.gross)));
+    if (!o.hashes) {
+      check(!(d.probe || o.authorization && o.kind!=='zypay') || o.pilot && o.pilot===r.hashes[0] && r.hashes.length===3);
+      if (!await celo.confirmed(d,o.tag,r.net,r.hashes)) return {};
+      Object.assign(o,{hashes:r.hashes,net:r.net,readyPix:o.kind==='payPix'});
+      await this.save();
+    }
+    check(o.net===r.net && o.hashes.join()===r.hashes.join());
+    if (o.readyPix && !o.end) return {};
+    return {end:o.end||'',signature:await this.receipt(o)};
+  }
+  async checkTerms(o) {
+    const d=await verify(o.agreement,'agreement');
+    if (d.audit===1) await this.checkCommission(o.declaration,o.id,o.peer);
+    const mine=o.kind==='receivePix'?o.sender:!o.sender;
+    check(d.id===o.id && d.kind===o.kind && o.tag===await digest(d) &&
+      d.node===(mine?this.me:o.peer) && d.client===(mine?o.peer:this.me) && (o.sender?d.from:d.to)===this.account.address);
+    if (d.certificate) checkCertificate(d);
+    if (o.kind==='payPix') check(o.code && await digest(o.code)===d.pix,'O código PIX da ordem foi alterado.');
+    if (o.remote) check((o.sender?d.to:d.from).toLowerCase()===o.remote.wallet);
+  }
+  async review(o) {
+    check(o.sender && !o.done && !o.failed && !o.hashes && !old(o) && this.canSettle(o),stale);
+    await this.checkTerms(o);
+    await this.confirmLink(o);
+    if (o.kind==='receivePix') check(o.credit,'Aguardando a confirmação do PIX.');
+    const q = await celo.quote(o.agreement.data,o.tag);
+    check(q.net>=o.agreement.data.minimum,'A taxa aumentou além do limite combinado. Atualize a cotação.');
+    return q;
+  }
+  cancelApi() {
+    if (this.apiPermit) {
+      clearTimeout(this.apiPermit.timer);
+      this.apiPermit.signer.close();
+      this.apiPermit=null;
+    }
+  }
+  async approveApi(o,q,password,second,shareFee) {
+    check(this.unlocked() && o.api && !this.apiPermit && q.tag===o.tag && q.until>now() &&
+      o.sender && !o.hashes && !old(o) && this.canSettle(o),'Ordem indisponível ou outra autorização em andamento.');
+    await this.guard();
+    await this.checkTerms(o);
+    const plan=structuredClone(q);
+    const signer=await orderSigner(this.account,password,second,o.agreement.data,plan,0,o.estimate);
+    if (!this.unlocked() || !this.active() || q.until<=now()) {signer.close();throw Error(stale);}
+    const timer=setTimeout(()=>{this.cancelApi();this.changed();},q.until-now());
+    this.apiPermit={id:o.id,plan,signer,shareFee,timer};
+    this.changed();
+  }
+  async confirmApi(o,active) {
+    const permit=this.apiPermit;
+    check(o?.api && permit?.id===o.id && permit.plan.until>now() && active());
+    try {await this.pay(o,permit.plan,null,null,permit.shareFee,permit,active);}
+    finally {if (this.apiPermit===permit) this.cancelApi();}
+  }
+  async pay(o,q,password,second,shareFee=false,permit=null,active=()=>true) {
+    check(!this.apiPermit || permit===this.apiPermit,'Cancele a autorização da API antes de enviar.');
+    check(this.unlocked());
+    check(o.tag===q.tag && !this.state.orders.some(item=>item.txs && !item.confirmed),
+      'Já existe um envio pendente. Consulte o andamento antes de continuar.');
+    const ballot=await collect(o.id,this.me,o.peer,o.tag,this);
+    const ready = await this.mesh.request(o.peer,o.id,'ready',{id:o.id,tag:o.tag,net:q.net,ballot});
+    check(ready.tag===o.tag && ready.net===q.net,wait);
+    const certificate=await certify(o.id,this.me,o.peer,o.kind,ballot,ready.ballot,o.tag);
+    check(await digest(ready.certificate)===await digest(certificate),'Votação divergente antes da assinatura.');
+    if (o.kind==='payPix') checkLimit(this.state,o.peer,this.stats.get(o.peer),o.agreement.data.cents,certificate);
+    const next = await this.review(o);
+    check(next.from===q.from && next.to===q.to && next.commission===q.commission &&
+      next.probeTag===q.probeTag && next.limits.length===q.limits.length &&
+      next.nonce===q.nonce && next.required<=q.required && next.net>=q.net &&
+      BigInt(next.price)<=BigInt(q.price) && next.limits.every((v,i)=>BigInt(v)<=BigInt(q.limits[i])),
+      'A cotação mudou. Revise os valores novamente.');
+    await this.guard();
+    const plan=structuredClone(q);
+    const signer=permit?.signer||await orderSigner(this.account,password,second,o.agreement.data,plan,0,o.estimate);
+    try {
+      this.assert();
+      check(this.unlocked() && connected(o.peer) && !old(o) && plan.until>now(),wait);
+      await this.checkTerms(o);
+      const tx=await signer.sign(plan,0);
+      check(this.unlocked() && plan.until>now() && active() && (!permit||permit===this.apiPermit),wait);
+      if (permit) {clearTimeout(permit.timer);this.apiPermit=null;}
+      Object.assign(o,{plan,shareFee,txs:[tx],hashes:[tx.hash],net:plan.net,cost:plan.cost,
+        authorization:{ballots:[ballot,ready.ballot],certificate}});
+      this.signers.set(o.id,signer);
+    } catch(err) {signer.close();throw err;}
+    await this.save();
+    await this.advance(o);
+  }
+  async resume(o,password,second) {
+    check(this.unlocked() && o.needsSigner && o.txs?.length && this.canSettle(o),stale);
+    await this.guard();
+    await this.checkTerms(o);
+    const signer=await orderSigner(this.account,password,second,o.agreement.data,o.plan,o.txs.length,o.estimate);
+    if (!this.unlocked() || !this.active()) {signer.close();throw Error(stale);}
+    this.dropSigner(o);
+    this.signers.set(o.id,signer);
+    await this.advance(o);
+  }
+  async payout(o,password,second) {
+    check(this.unlocked() && o.readyPix && !o.paying && !o.queuedPix && !o.done && this.canSettle(o),stale);
+    await this.guard();
+    await this.checkTerms(o);
+    await authorizeWallet(this.account,password,()=>true,second,o.agreement.data);
+    this.assert();
+    check(this.unlocked());
+    this.payouts.set(o.id,{until:now()+7200000,tag:o.tag,hashes:o.hashes.join()});
+    o.queuedPix=true;
+    await this.advance(o);
+  }
+  async releasePix(o) {
+    const permit=this.payouts.get(o.id);
+    if (!permit || now()>=permit.until) {
+      this.payouts.delete(o.id);
+      o.queuedPix=false;
+      return;
+    }
+    await this.guard();
+    await this.checkTerms(o);
+    check(permit.tag===o.tag && permit.hashes===o.hashes.join() && !o.paying && o.readyPix);
+    const d = o.agreement.data;
+    if (!await celo.confirmed(d,o.tag,o.net,o.hashes,undefined,true)) return;
+    const p = await bank(this.account.id,o.binding);
+    await p.decode(o.code,d.cents);
+    await p.funds(d.cents);
+    this.assert();
+    check(permit===this.payouts.get(o.id) && now()<permit.until && await digest(o.code)===d.pix);
+    check(!this.state.orders.some(item=>item!==o && item.paying && item.agreement?.data.pix===d.pix && !item.end),
+      'Já existe um PIX sem resposta para este código. Confira o extrato.');
+    this.payouts.delete(o.id);
+    o.queuedPix=false;
+    o.paying = true;
+    await this.save();
+    this.assert();
+    o.payout = await p.pay(o.code,d.cents,o.id,async()=>{
+      this.assert();
+      check(!o.approving && await digest(o.code)===d.pix && permit.until>now());
+      o.approving=true;
+      await this.save();
+      this.assert();
+    });
+    await this.save();
+    await this.settle(o);
+  }
+  async receipt(o) {
+    if (o.signature) return o.signature;
+    const hash = await digest([o.tag,o.hashes,o.net,o.end||'']);
+    const data={type:'receipt',node:this.me,other:o.peer,id:o.id,hash,prev:this.state.head};
+    if (o.agreement.data.audit===1) {
+      data.commission=await digest([o.tag,o.hashes.at(-1)]);
+      if (o.sender && o.shareFee) data.audit={tag:o.tag,hash:o.hashes.at(-1)};
+    }
+    o.signature = await signed(this.identity,data);
+    await this.save();
+    return o.signature;
+  }
+  async complete(o,block) {
+    if (o.done) return;
+    const hash = await validateBlock(block);
+    check(block.some(s=>s.data.node===this.me && s.signature===o.signature.signature));
+    o.done = now();
+    o.block = block;
+    this.state.head = hash;
+    delete o.code;
+    delete o.remainder;
+    delete o.txs;
+    this.dropSigner(o);
+    await this.saveReputation();
+    await this.mesh.block(block);
+  }
+  async advance(o) {
+    if (!o || o.done || o.failed || !o.peer || !this.canSettle(o)) return;
+    try {
+      await this.settle(o);
+      if (!o.failed) o.error='';
+    } catch (err) {
+      if (!(err instanceof celo.TransferReverted) || !o.txs) throw err;
+      const count=o.plan?.limits.length||o.txs.length;
+      o.failed = err.index===count-1 ? 'commission' : 'principal';
+      o.partial = err.index===1 && count===3 ? 1 : 0;
+      this.dropSigner(o);
+      o.failedAt = now();
+      o.error = err.message;
+      delete o.txs;
+      await this.saveReputation();
+    }
+  }
+  async stopAfterTest(o) {
+    check(canStop(o),'O restante já foi autorizado. Confira o andamento.');
+    check(await celo.confirmed(o.agreement.data,o.tag,o.net,o.hashes,1),
+      'Aguarde a confirmação do teste na Celo antes de encerrar.');
+    o.stopped=true;
+    this.dropSigner(o);
+    o.failed='principal';
+    o.partial=1;
+    o.error='Encerrado após o teste de 0,000001 USDC. Restante e comissão não enviados.';
+    delete o.txs;
+    await this.saveReputation();
+  }
+  async settle(o) {
+    const d = o.agreement.data;
+    if (o.queuedPix && !o.paying) return this.releasePix(o);
+    if (d.remainder && !o.maker && !o.pixPaid && !o.hashes && !old(o) && connected(o.peer)) {
+      const stage=await this.mesh.request(o.peer,o.id,'pixStage',{id:o.id,tag:o.tag});
+      check(stage.tag===o.tag);
+      if (stage.paid) {
+        o.pixPaid=true;
+        delete o.code;
+        await this.save();
+      } else if (stage.code && !o.pixChecked) {
+        check(await digest(stage.code)===d.remainder && pixCode(stage.code).cents===d.cents-1);
+        o.code=stage.code;
+        o.pixChecked=true;
+        await this.save();
+      }
+      return;
+    }
+    if (o.maker && o.kind==='receivePix' && !o.credit) {
+      const p = await bank(this.account.id,o.binding);
+      if (o.trial && !o.pixChecked) {
+        if (!await p.received(o.trial,1)) return;
+        o.pixChecked=true;
+        await this.save();
+      }
+      if (await p.received(o.ref,d.cents-Number(!!o.trial))) {
+        o.credit = true;
+        await this.save();
+      }
+      return;
+    }
+    if (o.readyPix && !o.end && (o.payout || o.paying)) {
+      const p = await bank(this.account.id,o.binding);
+      const ref = o.payout || (p.id==='woovi' && o.id);
+      const end = ref && await p.paid(ref,d.cents);
+      if (end) {
+        this.checkPixReceipt(o,end);
+        o.end = end;
+        await this.save();
+      }
+      return;
+    }
+    if (!o.txs || !o.sender) return;
+    if (!o.confirmed) {
+      const count=o.plan?.limits.length||o.txs.length;
+      for (let i=0;i<count;i++) {
+        let tx=o.txs[i];
+        if (tx?.sent && now()-tx.sent<60000) continue;
+        // Sem repassar a comissão enquanto o principal puder ter falhado.
+        if (i && !await celo.confirmed(d,o.tag,o.net,o.hashes,i)) return;
+        if (count===3 && i===1 && !o.probeAck) {
+          if (o.kind==='payPix' && o.expires<=now()) return this.stopAfterTest(o);
+          const result=await this.mesh.request(o.peer,o.id,'probe',{id:o.id,tag:o.tag,net:o.net,hashes:o.hashes});
+          if (result.tag!==o.tag || result.net!==o.net || result.pilot!==o.hashes[0]) return;
+          if (o.kind==='payPix' && o.expires<=now()) return this.stopAfterTest(o);
+          if (tx) {o.probeAck=true;await this.save();}
+        }
+        if (!tx) {
+          const signer=this.signers.get(o.id);
+          if (!signer?.valid()) {o.needsSigner=true;return;}
+          await this.guard();
+          await this.checkTerms(o);
+          await celo.verifyPlan(d,o.plan);
+          check(o.plan.net===o.net && o.plan.tag===o.tag && o.txs.length===i);
+          await celo.checkNextNonce(o.plan,i);
+          this.assert();
+          tx=await signer.sign(o.plan,i);
+          this.assert();
+          if (count===3 && i===1) o.probeAck=true;
+          o.txs.push(tx);
+          o.hashes.push(tx.hash);
+          await this.save();
+          if (i===count-1) this.dropSigner(o);
+        }
+        await this.guard();
+        this.assert();
+        try { await celo.publish(tx); }
+        catch (err) { await this.save(); throw err; }
+        tx.sent = now();
+        await this.save();
+      }
+      if (!await celo.confirmed(d,o.tag,o.net,o.hashes)) return;
+      o.confirmed = true;
+      await this.save();
+    }
+    const ref = {id:o.id,tag:o.tag};
+    const {signature,end} = await this.mesh.request(o.peer,o.id,'confirm',{...ref,net:o.net,hashes:o.hashes});
+    if (!signature) return;
+    const other = await verify(signature,'receipt');
+    check(other.node===o.peer && other.other===this.me && other.id===o.id && typeof end==='string' &&
+      (o.kind==='payPix' ? /^[A-Za-z0-9_-]{8,64}$/.test(end) : end==='') &&
+      other.hash===await digest([o.tag,o.hashes,o.net,end]));
+    if (o.kind==='payPix') this.checkPixReceipt(o,end);
+    o.end = end;
+    const block = [signature,await this.receipt(o)];
+    await validateBlock(block);
+    check(await this.mesh.request(o.peer,o.id,'finish',{...ref,block})===true);
+    await this.complete(o,block);
+  }
+  checkPixReceipt(o,end) {
+    check(typeof end==='string' && /^[A-Za-z0-9_-]{8,64}$/.test(end) &&
+      (!o.end || o.end===end) && !this.state.orders.some(item=>item!==o && item.end===end),
+      'Comprovante PIX inválido ou já vinculado a outra negociação.');
+  }
+  async reportFailure(o,description) {
+    check(o?.peer && this.order(o.id)===o && !o.reportedAt,'Falha já registrada ou negociação indisponível.');
+    const link = o.block?.find(s=>s.data.node===o.peer) || o.peerLink || o.link;
+    check(!description || o.peerLink?.data.terms);
+    if (link?.data.node===o.peer) {
+      const {gross,cents}=o.agreement.data;
+      const details=description?{description,wallet:this.account.address,gross,cents,at:now()}:undefined;
+      const notice = await signed(this.identity,{type:'report',node:this.me,other:o.peer,id:o.id,
+        hash:await digest(link.data),details});
+      await this.mesh.report({notice,link,block:o.block,terms:details && o.block ? o.peerLink : undefined},null,o);
+    } else {
+      o.reportedAt = now();
+      await this.saveReputation();
+    }
+  }
+  async tick() {
+    if (this.running || !this.active() || this.broken) return;
+    this.running = true;
+    try {
+      await this.mesh.sync();
+      for (const o of this.state.orders.filter(pending)) {
+        if (!o.peer || old(o) && now()-o.expires>3600000) continue;
+        try { await this.run(()=>this.advance(o)); }
+        catch (err) { o.error = err.message; }
+      }
+      this.changed();
+    } catch (err) {
+      if (this.active()) this.changed();
+    } finally { this.running = false; }
+  }
+}

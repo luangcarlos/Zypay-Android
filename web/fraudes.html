@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*; base-uri 'none'; object-src 'none'; form-action 'none'">
+  <title>Denúncias públicas · Zypay</title>
+  <style>
+    *{box-sizing:border-box} body{background:#f7f6fa;color:#19152b;font:16px/1.55 system-ui;margin:0}
+    main{max-width:880px;padding:clamp(18px,4vw,44px);margin:auto}header{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px}
+    header strong{font-size:22px;color:#4f0ec6}h1{font-size:clamp(26px,5vw,36px);line-height:1.2;margin-bottom:8px}
+    h2{font-size:19px;margin:0}p,dt,small,output{color:#635d73}p{margin-top:4px}
+    input,article{background:white;border:1px solid #dedbe6;border-radius:14px;padding:16px;width:100%;font:inherit}
+    input{margin:6px 0 14px}article{margin:14px 0;overflow-wrap:anywhere}dt{font-size:14px;margin-top:10px}
+    dd{margin:0;font-family:ui-monospace,monospace}dd:last-child{font-family:inherit}dl{margin-bottom:0}
+  </style>
+  <script type="module" src="./payments/public.js"></script>
+</head>
+<body>
+  <main>
+    <header><strong>Zypay</strong><output id="network">Conectando à rede P2P…</output></header>
+    <h1>Denúncias públicas</h1>
+    <label for="search">Buscar por nó, carteira ou negociação</label>
+    <input id="search" type="search" autocomplete="off" placeholder="Digite um ID ou endereço">
+    <output id="count" aria-live="polite"></output>
+    <iframe id="cases" title="Relatos assinados" sandbox referrerpolicy="no-referrer" hidden
+      style="border:0;width:100%;height:65vh;min-height:380px"></iframe>
+    <small>A lista reúne os relatos autorizados disponíveis nos nós conectados e neste navegador. Pode estar incompleta.</small>
+  </main>
+</body>
+</html>

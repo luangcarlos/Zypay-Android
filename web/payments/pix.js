@@ -1,0 +1,137 @@
+import { accessStore } from '../integrations/store.js';
+import { asaasAvailable, asaasRequest } from '../p2p/app.js';
+import { check, digest, pixCode, units, valid } from './rules.js';
+import { readJSON } from './response.js';
+
+// A instituição informa reais com no máximo duas casas. Nunca arredondar
+// uma resposta divergente para coincidir com o valor da ordem.
+function exactCents(value,allowDebit=false) {
+  if (typeof value!=='number' && typeof value!=='string') return null;
+  const text=String(value);
+  if (!/^-?\d{1,12}(?:\.\d{1,2})?$/.test(text) || (!allowDebit && text.startsWith('-'))) return null;
+  try {return units(text.replace(/^-/,''),2);} catch {return null;}
+}
+
+const opts = () => ({credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',
+  redirect:'error',signal:AbortSignal.timeout(16000)});
+const unavailable = 'A instituição não confirmou a operação PIX. Confira a integração e o extrato.';
+async function forward({bootstrap,token}, pix,owner) {
+  check(await asaasAvailable(bootstrap,owner),unavailable);
+  const request = await asaasRequest(bootstrap,bootstrap,token,pix,owner);
+  check(request,unavailable);
+  // Um POST financeiro ambíguo não deve ser repetido.
+  try {
+    const reply=await fetch(bootstrap,{...opts(),method:'POST',headers:{'Content-Type':'application/json'},body:request.body});
+    const response=reply.ok && await readJSON(reply,65536);
+    if (response?.ok && response.service==='asaas' && response.nonce===request.nonce && response.pix) return response.pix;
+  } catch {}
+  throw Error(unavailable);
+}
+async function woovi(token,path,body) {
+  const headers = {Authorization:token,Accept:'application/json'};
+  if (body) headers['Content-Type']='application/json';
+  const response = await fetch('https://api.woovi.com/api/v1/'+path, {
+    ...opts(),headers,method:body?'POST':'GET',body:body && JSON.stringify(body)
+  });
+  check(response.ok,unavailable);
+  const data = await readJSON(response,1048576);
+  check(!data.error && !data.errors?.length,unavailable);
+  return data;
+}
+
+export async function bank(owner, expected) {
+  const [id,config] = await accessStore(owner, state => {
+    const key = ['woovi','asaas'].find(k => state[k]?.phase === 'connected' &&
+      !state[k].issue && state[k].environment !== 'sandbox');
+    return [key,state[key]];
+  });
+  check(config,'Vincule uma instituição de pagamento.');
+  if (id==='asaas') check(await asaasAvailable(config.bootstrap,owner),
+    'O bootstrap autorizado do Asaas está indisponível. Negociações suspensas até a reconexão.');
+  const binding = await digest([id,config.bootstrap,config.token]);
+  check(!expected || expected === binding,'A integração vinculada à negociação mudou.');
+  const w = id === 'woovi';
+  const call = (path, body) => woovi(config.token,path,body);
+  const api = (op, args) => forward(config,{op,...args},owner);
+  return {
+    id, binding,
+    async funds(cents) {
+      const amount = w ? (await call('account')).accounts?.find(a => a.isDefault)?.balance?.available :
+        exactCents((await api('balance')).balance);
+      check(valid(amount) && amount >= cents,'Saldo PIX indisponível ou insuficiente.');
+    },
+    async decode(code, cents) {
+      const parsed = pixCode(code);
+      check(!parsed.cents || parsed.cents === cents);
+      let value,expires;
+      if (w) {
+        const data = await call('decode/emv',{emv:code});
+        check(data.emv && !data.recLocation,unavailable);
+        const payload = data.cobLocation?.payload;
+        const calendar=payload?.calendario;
+        if (calendar?.criacao && calendar.expiracao!=null)
+          expires=Date.parse(calendar.criacao)+Number(calendar.expiracao)*1000;
+        check(!payload?.status || payload.status==='ATIVA',unavailable);
+        value = payload?.valor?.original ?? payload?.value?.original ?? data.emv.transactionAmount;
+      } else {
+        const data = await api('decode',{code});
+        if (data.expirationDate) expires=Date.parse(data.expirationDate);
+        value = data.finalValue ?? data.value ?? data.originalValue;
+      }
+      check(value != null && units(value,2) === cents,'Valor do PIX ausente ou diferente do informado.');
+      check(expires===undefined || expires>Date.now(),'Código PIX vencido ou com validade inválida.');
+      return expires;
+    },
+    async create(cents, correlationID) {
+      if (w) {
+        const {charge} = await call('charge',{value:cents,correlationID,expiresIn:900});
+        check(charge?.correlationID === correlationID && charge.value === cents,unavailable);
+        return {ref:correlationID,code:charge.brCode};
+      }
+      const ref = (await api('keys')).data?.find(k => k.status === 'ACTIVE')?.key;
+      check(ref,'O Asaas precisa de uma chave PIX ativa.');
+      const charge = await api('create',{ref,cents});
+      check(typeof charge.id==='string' && charge.id.length>0 && charge.id.length<=128 &&
+        typeof charge.payload==='string' && charge.payload.length>0,unavailable);
+      return {ref:charge.id,code:charge.payload.startsWith('000201') ? charge.payload : atob(charge.payload)};
+    },
+    async received(ref,cents) {
+      if (w) {
+        const {charge} = await call('charge/'+encodeURIComponent(ref));
+        return charge?.correlationID === ref && charge.status === 'COMPLETED' && charge.value === cents;
+      }
+      return (await api('charge',{ref})).data?.some(p => p.pixQrCodeId === ref &&
+        p.billingType === 'PIX' && p.status === 'RECEIVED' && exactCents(p.value) === cents);
+    },
+    async pay(code,cents,correlationID,commitApproval) {
+      if (w) {
+        const matches=p=>p?.correlationID===correlationID && p.value===cents && p.type==='QR_CODE' &&
+          p.status==='CREATED' && (!p.qrCode || p.qrCode===code);
+        const {payment}=await call('payment',{type:'QR_CODE',qrCode:code,value:cents,correlationID,autoApprove:false});
+        check(matches(payment),unavailable);
+        const draft=(await call('payment/'+encodeURIComponent(correlationID))).payment;
+        check(matches(draft) && (draft.qrCode===code || payment.qrCode===code ||
+          draft.destinationAlias===pixCode(code).key),'A Woovi não confirmou o destino. Confira o pagamento pendente.');
+        await this.decode(code,cents);
+        await commitApproval();
+        const approved=await call('payment/approve',{correlationID});
+        check(approved.payment?.correlationID===correlationID && approved.payment.value===cents,unavailable);
+        return correlationID;
+      }
+      const payment = await api('pay',{code,cents,order:correlationID});
+      check(typeof payment.id === 'string' && payment.id.length > 0,unavailable);
+      return payment.id;
+    },
+    async paid(ref,cents) {
+      if (w) {
+        const {payment,transaction} = await call('payment/'+encodeURIComponent(ref));
+        if (payment?.correlationID === ref && payment.value === cents &&
+          payment.status === 'CONFIRMED' && transaction?.value === cents) return transaction.endToEndId;
+      } else {
+        const tx = await api('payment',{ref});
+        if (tx.id === ref && exactCents(tx.value,true) === cents && tx.status === 'DONE')
+          return tx.endToEndIdentifier || tx.endToEndId;
+      }
+    }
+  };
+}

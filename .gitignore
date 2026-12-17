@@ -1,0 +1,15 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+*.apk
+*.idsig
+*.keystore
+*.jks
+*.pem
+*.key
+*.zypay
+.env*
+*.log
+.idea/
+node_modules/

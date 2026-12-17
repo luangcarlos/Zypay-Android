@@ -1,0 +1,4 @@
+* -text
+gradlew.bat text eol=crlf
+# Dependências verificadas byte a byte, sem alterações de formatação.
+web/**/vendor/** -whitespace

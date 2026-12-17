@@ -1,0 +1,12 @@
+{
+  "name": "zypay-android",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "react": "19.2.4",
+    "react-dom": "19.2.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}
