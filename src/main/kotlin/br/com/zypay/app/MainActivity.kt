@@ -83,13 +83,6 @@ class MainActivity : Activity() {
         web.setBackgroundColor(Color.rgb(247,246,252))
         // Mantém o renderizador com prioridade alta mesmo fora da tela, para a rede e os pagamentos seguirem.
         web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT,false)
-        if (android.os.Build.VERSION.SDK_INT>=35) {
-            web.setOnApplyWindowInsetsListener { view,insets ->
-                val v=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout())
-                view.setPadding(v.left,v.top,v.right,v.bottom)
-                insets
-            }
-        }
         with(web.settings) {
             javaScriptEnabled=true
             domStorageEnabled=true
@@ -175,14 +168,32 @@ class MainActivity : Activity() {
         val root=FrameLayout(this)
         root.addView(web)
         shield=lockScreen().also { root.addView(it) }
-        setContentView(root)
+        setContentView(fitSystemBars(root))
         web.loadUrl(START)
         if(!guard.secure) Toast.makeText(this,"Configure um bloqueio de tela no Android para proteger a carteira.",Toast.LENGTH_LONG).show()
     }
+    // No Android 15 (alvo 35) a janela ocupa a tela inteira. O WebView ignora o próprio padding, então o
+    // recuo das barras de status e navegação, do recorte da câmera e do teclado vai no contêiner.
+    private fun fitSystemBars(root:android.view.ViewGroup):android.view.ViewGroup {
+        root.setBackgroundColor(Color.rgb(247,246,252))
+        // Antes do 15 o sistema já recua o conteúdo e o adjustResize trata o teclado: aplicar aqui dobraria o recuo.
+        if (android.os.Build.VERSION.SDK_INT>=35) {
+            window.insetsController?.setSystemBarsAppearance(
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+            root.setOnApplyWindowInsetsListener { view,insets ->
+                val v=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout())
+                view.setPadding(v.left,v.top,v.right,v.bottom)
+                WindowInsets.CONSUMED
+            }
+            root.requestApplyInsets()
+        }
+        return root
+    }
     private fun outdated(engine:String?) {
-        setContentView(message("Atualize o Android System WebView para usar o Zypay com segurança.","Atualizar") {
+        setContentView(fitSystemBars(FrameLayout(this).apply { addView(message("Atualize o Android System WebView para usar o Zypay com segurança.","Atualizar") {
             runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("market://details?id="+(engine?:"com.google.android.webview")))) }
-        })
+        }) }))
     }
     private fun message(text:String,action:String,onClick:()->Unit)=LinearLayout(this).apply {
         orientation=LinearLayout.VERTICAL
