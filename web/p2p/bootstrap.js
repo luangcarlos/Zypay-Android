@@ -47,6 +47,8 @@ export class Bootstrap {
     this.enabled = false;
     this.manual = (node.store.manual || []).filter(url=>endpoint(url)===url);
     this.preferred = endpoint(node.store.preferred) || primary;
+    // Sem escolha do usuário, o bootstrap de casa é o mais próximo do ID (fase 3, divisão de carga).
+    this.explicit = !!endpoint(node.store.preferred);
     this.url = this.preferred;
     this.nextReturn = 0;
     this.checked = new Map();
@@ -64,6 +66,7 @@ export class Bootstrap {
       this.manual=[...this.manual.filter(s=>s!==url).slice(-31),endpoint(url)];
       this.node.save('local','manual',this.manual);
       this.preferred = endpoint(url);
+      this.explicit = true;
       this.node.rememberBoot(this.preferred);
       this.node.save('local', 'preferred', this.preferred);
       this.node.log('Bootstrap padrão definido. ' + this.preferred);
@@ -207,6 +210,21 @@ export class Bootstrap {
     return data;
   }
 
+  // A cada 10 minutos, conta ao bootstrap até 4 outros bootstraps já verificados por este
+  // cliente e pede a lista dos que outros clientes também verificaram (malha entre bootstraps).
+  bootReport(url, now = Date.now()) {
+    if (this.nextBootReport > now) return {};
+    this.nextBootReport = now + 600000;
+    const n = this.node;
+    const verified = [...new Set([...(n.verified || []), ...(n.federated?.keys() || [])])]
+      .filter(other => other !== url && endpoint(other) === other);
+    for (let i = verified.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [verified[i], verified[j]] = [verified[j], verified[i]];
+    }
+    return { boots: verified.slice(0, 4), wantBoots: true };
+  }
+
   wake() {
     if (!this.enabled || this.state!=='online' || !this.timer || this.lastWake>Date.now()-2000) return;
     this.lastWake=Date.now();
@@ -224,11 +242,15 @@ export class Bootstrap {
       const inboxOnly=this.complete && Date.now()<this.directoryDue;
       const data = await this.request(url, 'sync', {
         card, acks: this.acks, messageAcks: this.messageAcks, after: this.after,
-        since: this.since, inboxOnly, window:!this.after && !inboxOnly
+        since: this.since, inboxOnly, window:!this.after && !inboxOnly, ...this.bootReport(url)
       }, signal);
       if (signal.aborted) return;
       const messages = data.messages ?? [];
       this.updateNeighbors(data.neighbors);
+      // Bootstraps relatados por clientes de 3 faixas de rede. Cada um ainda passa pelo desafio.
+      if (Array.isArray(data.federation)) for (const other of data.federation.slice(0, 16)) {
+        if (typeof other === 'string' && other.length <= 512) n.rememberBoot(other, n.serverSource);
+      }
       if (!Array.isArray(data.signals) || !Array.isArray(messages) ||
           data.signals.length > 24 || messages.length > 16) throw Error('Diretório inválido');
       // Servidores anteriores podem responder com a página completa.
