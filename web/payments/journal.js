@@ -39,6 +39,14 @@ export async function validateBlock(block) {
 // duas confirmações incompatíveis do mesmo nó constituem evidência verificável.
 // Ausência de resposta ou uma denúncia isolada não são prova de fraude.
 export async function offender(pair) {
+  // Um voto assinado por uma carteira de comissão diferente também é prova:
+  // o nó tentou convencer a rede a aceitar outro destino para as taxas.
+  if (Array.isArray(pair) && pair.length===1 && pair[0]?.data?.type==='vote') {
+    const vote=await verify(pair[0],'vote');
+    check(peer(vote.challenge) && address(vote.commission) &&
+      vote.commission.toLowerCase()!==commissionAddress.toLowerCase());
+    return vote.node;
+  }
   if (Array.isArray(pair) && pair.length===1) {
     const declaration=await verify(pair[0],'commission');
     check(declaration.rule==='Zypay2/Celo/fee-1' && peer(declaration.other) && declaration.node!==declaration.other &&

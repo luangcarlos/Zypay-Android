@@ -12,6 +12,15 @@ const bigint = n => {
   return BigInt(n);
 };
 import { mainnet } from './rpc.js';
+// A carteira da comissão é verificada pelo checksum EIP-55 ao carregar o módulo.
+// Uma alteração acidental ou parcial do endereço impede qualquer assinatura.
+export function checksum(wallet) {
+  check(address(wallet));
+  const lower=wallet.slice(2).toLowerCase(), h=hex(keccak_256(new TextEncoder().encode(lower)));
+  return '0x'+[...lower].map((c,i)=>parseInt(h[i],16)>=8?c.toUpperCase():c).join('');
+}
+check(checksum(commissionAddress)===commissionAddress && commissionAddress==='0x2994468a60f4843986bc0c7C604d2478aD7bDB46',
+  'Carteira da comissão adulterada. Nenhuma transação será assinada.');
 const padded = address => address.toLowerCase().slice(2).padStart(64,'0');
 const data = (to, n, tag) => '0xa9059cbb' + padded(to) + n.toString(16).padStart(64,'0') + tag;
 export async function balance(wallet,client) {

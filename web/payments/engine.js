@@ -152,6 +152,22 @@ export class Engine {
       throw Error('Negociação bloqueada. A assinatura do outro nó indica uma carteira de comissão diferente.');
     }
   }
+  // A comissão nunca vem dos votos: o destino é a constante assinada no
+  // manifesto. Um voto por outra carteira só pode bloquear a negociação e
+  // é divulgado como prova contra quem votou.
+  async certify(...args) {
+    try {
+      const result=await certify(...args);
+      await this.punish(result.deviants);
+      return result;
+    } catch (err) {
+      await this.punish(err.deviants);
+      throw err;
+    }
+  }
+  async punish(records) {
+    for (const record of records||[]) await this.mesh.proof([record]).catch(()=>{});
+  }
   async checkPeer(record,id,node,wallet) {
     const remote=await verifyInstallation(record,id,node,this.me,wallet);
     check(!this.state.orders.some(o=>this.blocked.has(o.peer) && o.remote &&
@@ -308,7 +324,7 @@ export class Engine {
     // Antes de exibir o PIX de teste, confere de novo o saldo público do mediador.
     if (incoming) check((await liquid(remote,owed(d,d.gross))).ok,'O mediador não tem saldo USDC suficiente. Nenhum PIX foi solicitado.');
     this.assert();
-    const evidence=await certify(r.id,this.me,node,r.kind,r.ballot,ballot);
+    const evidence=await this.certify(r.id,this.me,node,r.kind,r.ballot,ballot);
     if (!normal) checkLimit(this.state,node,this.stats.get(node),d.cents,evidence);
     check(await digest(evidence)===await digest(d.certificate),'A votação divergiu. Nenhum envio foi autorizado.');
     const identity=await this.checkPeer(device,r.id,node,remote);
@@ -367,7 +383,7 @@ export class Engine {
     }
     const remote=await this.checkPeer(r.device,id,from,wallet);
     const {device,ballot,declaration}=await this.presentation(id,from,from);
-    const certificate=await certify(id,from,this.me,kind,r.ballot,ballot);
+    const certificate=await this.certify(id,from,this.me,kind,r.ballot,ballot);
     if (!normal) checkLimit(this.state,this.me,this.stats.get(this.me),cents,certificate);
     if (!normal && !sell) {
       const pix=await digest(code);
@@ -445,7 +461,7 @@ export class Engine {
         check(!o.pilot && !o.failed && !o.done && (o.kind==='receivePix' ? r.net===d.gross : r.net<=d.gross-fee(d.gross)));
         await this.checkTerms(o);
         const ballot=await collect(o.id,from,this.me,o.tag,this);
-        const certificate=await certify(o.id,from,this.me,o.kind,r.ballot,ballot,o.tag);
+        const certificate=await this.certify(o.id,from,this.me,o.kind,r.ballot,ballot,o.tag);
         if (o.kind==='payPix') checkLimit(this.state,this.me,this.stats.get(this.me),d.cents,certificate);
         // Teste de liquidez antes da primeira assinatura do remetente.
         check((await liquid(d.from,owed(d,r.net))).ok,counterpart);
@@ -550,7 +566,7 @@ export class Engine {
     const ballot=await collect(o.id,this.me,o.peer,o.tag,this);
     const ready = await this.mesh.request(o.peer,o.id,'ready',{id:o.id,tag:o.tag,net:q.net,ballot});
     check(ready.tag===o.tag && ready.net===q.net,wait);
-    const certificate=await certify(o.id,this.me,o.peer,o.kind,ballot,ready.ballot,o.tag);
+    const certificate=await this.certify(o.id,this.me,o.peer,o.kind,ballot,ready.ballot,o.tag);
     check(await digest(ready.certificate)===await digest(certificate),'Votação divergente antes da assinatura.');
     if (o.kind==='payPix') checkLimit(this.state,o.peer,this.stats.get(o.peer),o.agreement.data.cents,certificate);
     const next = await this.review(o);

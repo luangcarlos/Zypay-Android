@@ -82,12 +82,20 @@ export async function certify(id,client,provider,kind,a,b,tag='') {
   for (const side of [a,b]) check(side?.commission===commissionAddress && side.release===release &&
     Array.isArray(side.votes) && side.votes.length<=3 && typeof side.server==='string' && side.server.length<=512,
     'A versão ou a carteira da comissão diverge entre os participantes.');
-  const ballots=await Promise.all([...a.votes,...b.votes].map(v=>nodeBallot(v,id,challenge,client,provider)));
+  const records=[...a.votes,...b.votes];
+  const ballots=await Promise.all(records.map(v=>nodeBallot(v,id,challenge,client,provider)));
+  // Votos assinados com outra carteira viram prova contra o nó que votou.
+  const deviants=records.filter((v,i)=>ballots[i].commission.toLowerCase()!==commissionAddress.toLowerCase());
   const boots=await Promise.all([...new Set([a.server,b.server])].map(url=>bootstrap(url,challenge)));
   ballots.push(...boots.filter(Boolean));
-  const result=majority(ballots,tag || kind!=='receivePix'?a:b);
+  let result;
+  try { result=majority(ballots,tag || kind!=='receivePix'?a:b); }
+  catch (err) { err.deviants=deviants; throw err; }
   await rememberRelease(release);
-  return {...result,commission:commissionAddress,release,evidence:await digest([a,b,ballots])};
+  const certificate={...result,commission:commissionAddress,release,evidence:await digest([a,b,ballots])};
+  // Fora do JSON, do digest e do IndexedDB: só o motor usa a lista.
+  Object.defineProperty(certificate,'deviants',{value:deviants,enumerable:false});
+  return certificate;
 }
 export function checkCertificate(d) {
   const c=d.certificate;
