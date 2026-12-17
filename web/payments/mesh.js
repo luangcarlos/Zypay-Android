@@ -22,7 +22,24 @@ const reasons = Object.freeze([
   'A versão ou a carteira da comissão diverge entre os participantes.',
   'Votos incompatíveis da mesma origem.',
   'Não foi possível validar os arquivos desta versão. Atualize o aplicativo.',
-  'A consulta à rede Celo falhou. Confira a conexão.']);
+  'A consulta à rede Celo falhou. Confira a conexão.',
+  // Acrescentar sempre no fim: o índice é o que viaja entre versões.
+  'Dados da negociação inválidos.',
+  'Cobrança expirada ou já usada.',
+  'Saldo USDC insuficiente para a operação.',
+  'O valor não cobre as taxas.',
+  'O custo da rede mudou. Consulte novamente.',
+  'Votação divergente antes da assinatura.',
+  'A votação divergiu. Nenhum envio foi autorizado.',
+  'Negociação bloqueada. A assinatura do outro nó indica uma carteira de comissão diferente.',
+  'Entre novamente para aceitar uma nova negociação.',
+  'Nó bloqueado para novas negociações.',
+  'Identidade P2P indisponível.',
+  'Sessão ou armazenamento indisponível.',
+  'Versão anterior ou incompatível com o histórico certificado neste dispositivo.',
+  'Mantenha os dois aplicativos abertos e conectados.',
+  'Falha já registrada ou negociação indisponível.',
+  'A negociação está bloqueada.']);
 const refused = 'A outra parte não confirmou os dados ou o saldo da operação.';
 export class Mesh {
   constructor(engine) {
