@@ -1,6 +1,6 @@
 import {
   AccountError, checks, isCurrent, login, nameHint, normalize, passwordRules, register,
-  readPrivateKey, updateAccount, validName, checkRecovery,startReset,configureSms
+  readPrivateKey, updateAccount, validName, checkRecovery,startReset,configureSms,forgetSession
 } from './accounts.js';
 import { gateway } from './sms.js';
 
@@ -293,6 +293,7 @@ export function createAccess(ico, onEnter, onExit, onUpdate) {
   }
 
   function end(message = '', automaticLock = false) {
+    forgetSession(current?.id);
     lockedAccount = automaticLock ? current.id : null;
     current = null;
     clearTimeout(timer);

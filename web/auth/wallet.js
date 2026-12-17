@@ -80,7 +80,8 @@ export async function withSecret({ id, wallet }, derive, operation) {
       !bytes(wallet.iv, 12) || !bytes(wallet.salt, 16) || !bytes(wallet.ciphertext, 48)) {
     throw new WalletError();
   }
-  const key = await encryptionKey(derive, wallet.salt);
+  // Chave AES da sessão (não extraível) ou derivação da senha.
+  const key = derive instanceof CryptoKey ? derive : await encryptionKey(derive, wallet.salt);
   let secret;
   try {
     try {
@@ -97,6 +98,13 @@ export async function withSecret({ id, wallet }, derive, operation) {
 }
 
 export const verifyWallet = (entry, derive) => withSecret(entry, derive, () => true);
+// Chave da carteira para a sessão aberta: só existe na memória da aba, não pode ser
+// exportada e é descartada ao sair ou bloquear. Conferida contra o endereço antes de valer.
+export async function sessionKey(entry, derive) {
+  const key = await encryptionKey(derive, entry.wallet.salt);
+  await withSecret(entry, key, () => true);
+  return key;
+}
 export const reencryptWallet = (entry, derive, next) =>
   withSecret(entry, derive, secret => seal(entry.id, secret, next));
 export const revealKey = (entry, derive) =>
