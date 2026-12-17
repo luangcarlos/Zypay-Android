@@ -16,6 +16,7 @@ import { address, check, candidates, convert, digest, fee, valid, uuid, pixCode,
 const life = 900000;
 const expiry = () => Date.now()+life;
 const stale = 'Cobrança expirada ou já usada.';
+const remaining = o => o.qty>0 ? Number(BigInt(o.qty)*BigInt(o.price)/10000000000n) : 0;
 const wait = 'Mantenha os dois aplicativos abertos e conectados.';
 const now = () => Date.now();
 // Prazo para o mediador concluir a entrega depois de receber o pagamento integral.
@@ -434,11 +435,16 @@ export class Engine {
       binding:provider?.binding,ref:charge?.ref,trial:trial?.ref,remainder:charge?.code,remote,ballots:[r.ballot,ballot]});
     o.link = await this.link(o);
     if (offer) {
-      offer.closed = true;
+      // A oferta continua com o que sobrou. Só fecha quando o resto não cobre
+      // um PIX mínimo (R$ 0,02). A conferência e o desconto ficam juntos, sem
+      // espera no meio, para duas negociações simultâneas não passarem do total.
+      check(!offer.closed && offer.expires>now() && gross<=offer.qty,stale);
+      offer.qty -= gross;
+      offer.closed = remaining(offer) < 2;
       this.state.orders.unshift(o);
     }
     await this.save();
-    if (offer) await this.mesh.announce(offer,true);
+    if (offer) await this.mesh.announce(offer,offer.closed);
     return {agreement,code,link:o.link,device,ballot,declaration};
   }
   async respond(from,action,r) {
