@@ -22,6 +22,12 @@ export function majority(ballots,payer,accepts=release=>release===payer.release)
   const score=list=>list.reduce((n,b)=>n+(good(b)?1:-1),0);
   const nodes=rows.filter(b=>b.role==='node');
   const total=score(rows),tie=score(nodes);
+  // Todos os votos externos com a carteira oficial, mas numa versão que este aparelho
+  // ainda não conhece (ex.: o bootstrap acabou de publicar e o APK não consegue conferir):
+  // a carteira está confirmada e a versão dos dois negociantes já foi conferida entre si.
+  const abstained=[...unique.values()].filter(b=>official(b) && !known(b));
+  if (!rows.length && abstained.length && payer.commission===commissionAddress && peer(payer.release))
+    return {external:abstained.length,nodes:abstained.filter(b=>b.role==='node').length,agree:abstained.length,decision:'carteira'};
   check(payer.commission===commissionAddress && peer(payer.release) && rows.length>0 && (total>0 || total===0 && tie>=0),
     'A rede não confirmou a carteira da comissão e a versão do aplicativo.');
   return {external:rows.length,nodes:nodes.length,agree:rows.filter(good).length,

@@ -91,6 +91,8 @@ export async function certify(id,client,provider,kind,a,b,tag='') {
   const deviants=records.filter((v,i)=>ballots[i].commission.toLowerCase()!==commissionAddress.toLowerCase());
   const boots=await Promise.all([...new Set([a.server,b.server])].map(url=>bootstrap(url,challenge)));
   ballots.push(...boots.filter(Boolean));
+  // Um bootstrap que acabou de publicar: a aba confere a versão nova no servidor antes da contagem.
+  for (const r of new Set(ballots.map(v=>v.release))) if (r!==release && peer(r)) await learn(r);
   let result;
   const payer=tag || kind!=='receivePix'?a:b;
   try { result=majority(ballots,payer,r=>r===release || compatible(r)); }
