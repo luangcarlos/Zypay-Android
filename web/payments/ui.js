@@ -15,7 +15,11 @@ const row = (label,value) => `<div class="review-line"><span>${label}</span><b s
 const btn = (action,title,style='primary') => `<button type="button" class="${style}" data-action="${action}">${title}</button>`;
 const when = time => new Date(time).toLocaleString('pt-BR');
 const price = n => 'R$ '+(n/1e6).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:6});
-const kindName = o => o.kind==='zypay' ? 'Zypay' : o.kind==='payPix' ? 'Pagamento PIX' : 'Recebimento PIX';
+// Nome pela ótica de quem vê: no Receber PIX o mediador envia USDC (vende) e no Pagar PIX
+// recebe USDC (compra). O cliente vê Recebimento ou Pagamento PIX.
+const kindName = o => o.kind==='zypay' ? 'Zypay' :
+  o.maker ? (o.kind==='receivePix' ? 'Venda de USDC no Mercado' : 'Compra de USDC no Mercado') :
+  o.kind==='payPix' ? 'Pagamento PIX' : 'Recebimento PIX';
 const transferTab = 'navigate|Transferências';
 const payerWarning = 'A troca depende do mediador. O envio de USDC é irreversível e a rede não consegue obrigar o mediador a pagar o PIX.';
 const errorBox = '<div id="payError" role="alert" class="error"></div>';
