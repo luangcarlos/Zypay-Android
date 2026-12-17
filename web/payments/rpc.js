@@ -63,14 +63,47 @@ export async function diagnose() {
     }
   }));
 }
-export async function mainnet() {
-  const results=await Promise.allSettled(endpoints.map(url=>call(url,'eth_chainId',[])));
-  const urls=endpoints.filter((_,i)=>results[i].value==='0xa4ec');
+// Provedores públicos limitam rajadas por IP e às vezes falham uma resposta isolada.
+// Sem concordância, repetir a mesma leitura depois de 1,5 s e de 4 s. A regra de
+// dois provedores iguais continua a mesma; só a tentativa é repetida.
+const pause=ms=>new Promise(done=>setTimeout(done,ms));
+export const retryDelays=[1500,4000];
+export async function again(read,delays=retryDelays) {
+  for (let i=0;;i++) {
+    try { return await read(); }
+    catch (err) {
+      if (i>=delays.length || err?.message!==unavailable) throw err;
+      await pause(delays[i]);
+    }
+  }
+}
+// A rede de cada provedor fica conferida por 5 minutos. Antes, cada etapa da
+// transferência repetia eth_chainId nos três provedores e somava à rajada.
+let verified=null;
+const verifiedFor=300000;
+async function chain() {
+  if (verified && verified.until>Date.now()) return verified.urls;
+  let urls=[];
+  for (const wait of [0,...retryDelays]) {
+    if (wait) await pause(wait);
+    const results=await Promise.allSettled(endpoints.map(url=>call(url,'eth_chainId',[])));
+    urls=endpoints.filter((_,i)=>results[i].value==='0xa4ec');
+    // Um provedor fora do ar não impede a operação; dois bastam.
+    if (urls.length>=2) break;
+  }
   check(urls.length>=2,'RPC fora da rede Celo ou sem dois servidores disponíveis.');
-  const rpc=(method,...params)=>quorum(urls,method,...params);
+  // Com um provedor fora, conferir de novo em 30 s para ele voltar a votar.
+  verified={urls,until:Date.now()+(urls.length===endpoints.length?verifiedFor:30000)};
+  return urls;
+}
+export function forgetChain() { verified=null; }
+export async function mainnet() {
+  const urls=await chain();
+  const retried=read=>again(read).catch(err=>{ if (err?.message===unavailable) forgetChain(); throw err; });
+  const rpc=(method,...params)=>retried(()=>quorum(urls,method,...params));
   // Um provedor só vota se entregou a transação e o recibo do mesmo pedido.
   // Quóruns separados poderiam ter apenas uma origem em comum.
-  rpc.proof=async hash=>{
+  rpc.proof=hash=>retried(async()=>{
     const pairs=await Promise.allSettled(urls.map(async url=>{
       const [tx,r]=await Promise.all(['eth_getTransactionByHash','eth_getTransactionReceipt']
         .map(method=>call(url,method,[hash])));
@@ -91,10 +124,10 @@ export async function mainnet() {
       seen.add(p.value.key);
     }
     throw Error(unavailable);
-  };
+  });
   // Consultar o marco finalizado em cada provedor. Duas alturas podem diferir
   // durante a atualização. Cada provedor precisa atestar também o bloco exato.
-  rpc.finalized=async receipts=>{
+  rpc.finalized=receipts=>retried(async()=>{
     const blocks=new Map(receipts.map(r=>[r.blockNumber,r.blockHash]));
     check(blocks.size>0 && receipts.every(r=>blocks.get(r.blockNumber)===r.blockHash &&
       /^0x[a-f0-9]{64}$/i.test(r.blockHash)),unavailable);
@@ -110,7 +143,7 @@ export async function mainnet() {
     }));
     check(reads.filter(r=>r.status==='fulfilled').length>=2,unavailable);
     return reads.filter(r=>r.value===true).length>=2;
-  };
+  });
   // Uma tentativa de escrita por ciclo. Em caso ambíguo, consultar o mesmo hash
   // antes de retransmitir os mesmos bytes assinados em outro provedor.
   rpc.broadcast=async tx=>{

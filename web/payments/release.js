@@ -52,6 +52,13 @@ export async function verifyRelease(raw,load=read) {
   return hash(raw);
 }
 let verification,started=0,pinned,history,rejected=false,interrupted=false;
+// Versões publicadas depois desta aba, assinadas e com esta versão no histórico.
+const newer=new Set();
+// Uma publicação nova não pode impedir a negociação com quem ainda usa a anterior.
+// Aceita a versão desta aba, as 3 últimas do histórico assinado e as sucessoras conferidas.
+export function compatible(id) {
+  return peer(id) && !!pinned && (id===pinned || !!history?.slice(-3).includes(id) || newer.has(id));
+}
 const dbName='Zypay2-Releases:'+base.pathname.toLowerCase();
 export function follows(anchor,id,parents) {
   return !anchor || (anchor.sequence===parents.length ? anchor.id===id :
@@ -103,7 +110,19 @@ export async function localRelease() {
         return pinned;
       }
       try {
-        check(!pinned || await hash(raw)===pinned,invalid);
+        const digestRaw=await hash(raw);
+        if (pinned && digestRaw!==pinned) {
+          // O servidor já publicou outra versão. Esta aba segue com a dela,
+          // desde que a nova seja assinada e descenda da versão fixada.
+          if (!newer.has(digestRaw)) {
+            const next=JSON.parse(new TextDecoder().decode(raw));
+            check(Array.isArray(next.history) && next.history.includes(pinned),invalid);
+            check(await verifyRelease(raw)===digestRaw,invalid);
+            newer.add(digestRaw);
+          }
+          await continuity(pinned,history,false);
+          return pinned;
+        }
         const id=await verifyRelease(raw);
         const data=JSON.parse(new TextDecoder().decode(raw));
         await continuity(id,data.history,false);
