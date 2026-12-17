@@ -141,21 +141,36 @@ export async function lookup(target, seeds, query, { k = K, alpha = ALPHA, paths
   return { closest: closest(target, found.values(), k), rounds: firstFound || rounds, foundBy, paths: groups.filter(g => g.length).length };
 }
 
-// Bootstraps responsáveis por um ID: os R endereços cujo SHA-256 fica mais perto do ID (XOR).
-// Todos os nós que conhecem o mesmo conjunto de bootstraps chegam à mesma resposta.
+// Bootstraps responsáveis por um ID, por hashing de rendezvous (HRW): cada par (ID, bootstrap)
+// recebe uma nota pseudoaleatória e ganham as R maiores. A distância XOR deixaria a carga desigual
+// (alguns bootstraps com 6 vezes a média); o HRW dá a cada bootstrap a mesma fatia esperada e, na
+// queda de um, espalha os nós dele por todos os outros. Todos os nós que conhecem o mesmo conjunto
+// de bootstraps chegam à mesma resposta.
 export const RESPONSIBLE = 3;
+const M64 = (1n << 64n) - 1n;
+function mix64(x) {
+  x = (x ^ (x >> 30n)) * 0xbf58476d1ce4e5b9n & M64;
+  x = (x ^ (x >> 27n)) * 0x94d049bb133111ebn & M64;
+  return x ^ (x >> 31n);
+}
 const urlHashes = new Map();
 async function urlHash(url) {
   if (!urlHashes.has(url)) {
     const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url)));
-    if (urlHashes.size > 512) urlHashes.clear();
+    if (urlHashes.size > 4096) urlHashes.clear();
     urlHashes.set(url, [...bytes].map(b => b.toString(16).padStart(2, '0')).join(''));
   }
   return urlHashes.get(url);
 }
 export async function responsible(id, urls, r = RESPONSIBLE) {
   if (!valid(id)) return [];
-  const t = big(id), list = [];
-  for (const url of new Set(urls)) list.push([big(await urlHash(url)) ^ t, url]);
-  return list.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).slice(0, r).map(([, url]) => url);
+  const words = [0, 16, 32, 48].map(i => BigInt('0x' + id.slice(i, i + 16)));
+  const list = [];
+  for (const url of new Set(urls)) {
+    const h = await urlHash(url);
+    let score = 0n;
+    for (let i = 0; i < 4; i++) score = mix64(score ^ words[i] ^ BigInt('0x' + h.slice(i * 16, i * 16 + 16)));
+    list.push([score, url]);
+  }
+  return list.sort((a, b) => a[0] > b[0] ? -1 : a[0] < b[0] ? 1 : a[1] < b[1] ? -1 : 1).slice(0, r).map(([, url]) => url);
 }

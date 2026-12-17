@@ -11,6 +11,8 @@ import { FRESH_MS, Ages, Bucket, budget, remember, diversify, chooseAnchors, sit
   MAX_YOUNG_LINKS } from './defense.js';
 
 const RING_TTL = 3;
+// Fase 3: nós podem morar em bootstraps divulgados e verificados há 24 h (decidido pelo Luan em 17/12/2026).
+const HOME_FEDERATED = true, SETTLED_MS = 86400000;
 const fresh = card => card && card.at >= Date.now() - FRESH_MS;
 const ATTESTED_MS = 300000;
 
@@ -78,6 +80,7 @@ export class Network {
       this.attestNext(now);
       if (!(this.nextAnchor > now)) this.updateAnchors(now);
       if (this.bootstrap.state === 'online') this.publishIndex(now).catch(() => {});
+      if (this.bootstrap.state === 'online' && !(this.nextHome > now)) this.chooseHome(now).catch(() => {});
       for (const [key,row] of this.earlyIce) if (row.until<=now || row.until>now+15000) this.earlyIce.delete(key);
       for (const [id, until] of this.retry) if (until < now) this.retry.delete(id);
       for (const link of this.links.values()) {
@@ -383,7 +386,8 @@ export class Network {
   // divulgado, que o usuário não escolheu.
   risky(id, now = Date.now()) {
     const card = this.cards.get(id), via = card?.via;
-    return this.ages.young(id, now) || (!!via && this.federated.has(via)) || !strongWork(id, card?.work);
+    const row = via && this.federated.get(via);
+    return this.ages.young(id, now) || (!!row && !(row.at <= now - SETTLED_MS)) || !strongWork(id, card?.work);
   }
 
   validated(url, source) {
@@ -433,6 +437,35 @@ export class Network {
     })().finally(()=>{ if (this.lookup?.pending===pending) this.lookup=null; });
     this.lookup={id,session,pending};
     return pending;
+  }
+
+  // Bootstraps onde este nó pode morar (fase 3): os confiáveis do usuário e, para dividir a carga,
+  // os divulgados pela rede que respondem ao desafio há pelo menos 24 horas. Só presença e caixa
+  // postal: o Asaas continua restrito aos confiáveis.
+  homeCandidates(now = Date.now()) {
+    const b = this.bootstrap;
+    // Só os que já responderam ao desafio neste aparelho.
+    const trusted = [primary, installation, ...b.manual].filter(url => url && endpoint(url) === url &&
+      (url === b.url || this.verified.has(url)));
+    const aged = HOME_FEDERATED ? [...this.federated].filter(([, row]) => row.at <= now - SETTLED_MS &&
+      !(row.failures > 0)).map(([url]) => url) : [];
+    return [...new Set([...trusted, ...aged])];
+  }
+
+  // Sem escolha explícita do usuário, mora no candidato mais próximo do próprio ID.
+  // A troca acontece pela volta ao preferido que o cliente já faz; falhas levam de volta aos confiáveis.
+  async chooseHome(now = Date.now()) {
+    const b = this.bootstrap;
+    this.nextHome = now + 600000;
+    if (b.explicit || this.closed) return;
+    const candidates = this.homeCandidates(now);
+    // Com um único candidato não há carga a dividir: mantém o padrão.
+    if (candidates.length < 2) return;
+    const [home] = await responsible(this.id, candidates, 1);
+    if (!home || home === b.preferred) return;
+    b.preferred = home;
+    b.nextReturn = 0;
+    this.log('Bootstrap de casa pela faixa do ID. ' + home);
   }
 
   // Publica no índice dos bootstraps responsáveis pela própria faixa em qual bootstrap este nó está.
