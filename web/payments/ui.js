@@ -337,9 +337,15 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
   }
   // Um clique: cotação, votação, assinatura com a carteira destravada no login e
   // acompanhamento até a conclusão. Só antes da assinatura é seguro repetir sozinho.
+  // Vale para Zypay e PIX (pagador, mediador que envia USDC e mediador que paga o PIX),
+  // sempre com as regras do PIX no motor: teste mínimo, restante, saldo conferido e denúncia.
   function automatic(o) {
-    return !!o && o.kind==='zypay' && o.sender && !o.api && !o.hashes && !o.txs && !o.done && !o.failed && pending(o) &&
-      engine?.apiPermit?.id!==o.id && hasSession(access.account);
+    if (!o || o.api || o.done || o.failed || !engine || engine.apiPermit?.id===o.id || !hasSession(access.account)) return null;
+    if (o.peer && !engine.canSettle(o)) return null;
+    if (o.needsSigner) return 'resume';
+    if (o.readyPix && !o.queuedPix && !o.paying) return 'payout';
+    if (o.sender && !o.hashes && !o.txs && pending(o) && (o.kind!=='receivePix' || o.credit)) return 'pay';
+    return null;
   }
   let transferring=false;
   async function autoTransfer() {
@@ -366,13 +372,18 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         second=await box.secret();
         if (second===null) return;
       }
-      for (let attempt=1;!o.txs && !o.hashes;attempt++) {
+      const step=automatic(o);
+      if (step==='resume' || step==='payout') {
+        box.text('Assinando…');
+        await e.run(()=>step==='resume' ? e.resume(o,null,second) : e.payout(o,null,second));
+      }
+      for (let attempt=1;step==='pay' && !o.txs && !o.hashes;attempt++) {
         try {
           box.text(attempt===1?'Conferindo saldo, taxas e testemunhas…':'Tentando novamente ('+attempt+' de 6)…');
           await e.run(async()=>{
             const q=await e.review(o);
             box.text('Assinando e enviando…');
-            await e.pay(o,q,null,second,false,null,()=>true);
+            await e.pay(o,q,null,second,true,null,()=>true);
           });
         } catch (err) {
           log('tentativa '+attempt+': '+(err?.message||err));
@@ -463,18 +474,18 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       if (engine.apiPermit?.id===o.id) {
         html+='<p id="apiWaiting">Aguardando confirmação pela API até '+when(engine.apiPermit.plan.until)+'.</p>'+
           btn('cancelApi','Cancelar autorização da API','secondary');
-      } else if (payout || q || o.needsSigner) {
+      } else if (!automatic(o) && (payout || q || o.needsSigner)) {
         const high=o.estimate>5000 || elevated(d);
         if (high && !access.account.protected) html+='<p>Cadastre uma senha de transações em Configurações → Carteira antes de autorizar este valor.</p>';
         html+=`<form data-submit="authorizePayment">${field('payPassword','Senha da conta','Confirme sua senha','password')}
           ${high?field('paySecond','Senha de transações','Confirme sua senha de transações','password'):''}
-          ${q && d.audit===1?'<label><input type="checkbox" id="shareCommission" style="width:auto;height:auto"> Compartilhar a prova da comissão para os limites do Mercado. O hash público permite associar os nós à carteira pagadora e estimar o valor.</label>':''}
           ${q && o.api?'<label><input id="apiConsent" type="checkbox" style="width:auto;height:auto"> Aguardar a API confirmar esta ordem até '+when(q.until)+'</label>':''}
           <button class="primary">${payout?'Autorizar pagamento PIX':o.needsSigner?'Retomar assinatura':q&&o.api?'Autorizar envio':'Assinar e enviar USDC'}</button></form>`;
       }
       if (automatic(o)) html+=btn('autoTransfer','Transferir');
-      if (engine.apiPermit?.id!==o.id && o.sender && !o.hashes && pending(o) && (o.kind!=='receivePix'||o.credit))
-        html+=btn('prepareOrder',q?'Atualizar cotação':'Conferir valor e taxas',q||automatic(o)?'secondary':'primary');
+      // Sem a carteira destravada no login (ou ordens da API), a autorização manual continua disponível.
+      else if (engine.apiPermit?.id!==o.id && o.sender && !o.hashes && pending(o) && (o.kind!=='receivePix'||o.credit) && !q)
+        html+=btn('prepareOrder','Conferir valor e taxas');
       html+=btn('refreshOrder','Consultar andamento','secondary');
     }
     if (canStop(o)) html+=btn('stopAfterTest','Encerrar após o teste','secondary');
@@ -496,7 +507,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     const second=$('paySecond')?.value;
     if ($('paySecond')) $('paySecond').value='';
     $('payPassword').value='';
-    const share=$('shareCommission')?.checked===true;
+    // A prova da comissão é sempre compartilhada para os limites do Mercado.
+    const share=true;
     if (q && o.api && $('apiConsent')?.checked)
       return execute(e=>e.approveApi(o,q,pass,second,share),()=>show(o));
     execute(e=>o.needsSigner?e.resume(o,pass,second):q?e.pay(o,q,pass,second,share):e.payout(o,pass,second),()=>show(o));
