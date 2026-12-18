@@ -41,19 +41,26 @@ export const receiptValid = end => typeof end === 'string' && /^[A-Za-z0-9_-]{8,
 export const watchLead = 1200, clientLead = 3600, maxWatch = 64;
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(Error('O mediador não respondeu a tempo.')), ms))]);
 
-// Aprovação manual na instituição (pedido do Luan, 18/12). O Asaas marca alguns PIX como
+// Aprovação manual na instituição (pedidos do Luan, 18/12). O Asaas marca alguns PIX como
 // evento crítico (AWAITING_CRITICAL_ACTION_AUTHORIZATION) e a API pública não aprova: só o
-// Token SMS/APP no painel ou no app do Asaas. Na Woovi a aprovação já é feita pela API
-// (payment/approve); se o pagamento seguir CREATED depois disso, a conta exige aprovação
-// no painel. Nos dois casos o mediador é avisado (Notificações e notificação do celular).
-export const approvalGrace = 2 * 60000;
+// Token SMS/APP no painel ou no app do Asaas, então o mediador é avisado na hora.
+// A Woovi aceita a aprovação pela API (payment/approve): se o pagamento seguir CREATED
+// depois da aprovação, o app aprova de novo sozinho (até wooviRetries vezes, 1 por minuto)
+// e só avisa o mediador se a Woovi continuar pedindo.
+export const approvalGrace = 60000, wooviRetries = 3;
+const wooviWaiting = (t, info, now) => info.awaiting === 'woovi' && !!t.approving &&
+  now - Math.max(t.approvedAt || t.paying || 0, t.reapprovedAt || 0) > approvalGrace;
+export function wooviReapprove(t, info, now) {
+  return wooviWaiting(t, info, now) && (t.reapprovals || 0) < wooviRetries;
+}
 export function manualApproval(t, info, now) {
   if (info.awaiting === 'asaas') return true;
-  return info.awaiting === 'woovi' && !!t.approving && now - (t.approvedAt || t.paying || 0) > approvalGrace;
+  return wooviWaiting(t, info, now) && (t.reapprovals || 0) >= wooviRetries;
 }
+export const authorizeTitle = kind => kind === 'woovi' ? 'Aprove o PIX no Woovi' : 'Aprove o PIX no Asaas';
 export function authorizeStep(kind, payBy) {
-  const where = kind === 'asaas' ? 'no app ou painel do Asaas (Token SMS ou APP)' : 'no painel da Woovi';
-  return `A instituição pede aprovação manual deste PIX. Aprove ${where} até ` +
+  const where = kind === 'asaas' ? 'no app ou painel do Asaas (Token SMS ou APP)' : 'no painel do Woovi';
+  return `${authorizeTitle(kind)}: a instituição pede aprovação manual. Aprove ${where} até ` +
     new Date(payBy * 1000).toLocaleString('pt-BR') + '. Depois desse prazo, cancele o PIX lá: o USDC volta ao cliente.';
 }
 
@@ -812,12 +819,19 @@ export class EscrowDesk {
     if (c.state === S.Funded && t.paying) {
       const info = {};
       if (!t.end) t.end = await provider.paid(t.payout || t.id, t.cents, t.code, info) || '';
+      if (!t.end && provider.approve && wooviReapprove(t, info, this.now()) && now < c.payBy - 120) {
+        t.reapprovedAt = this.now(); t.reapprovals = (t.reapprovals || 0) + 1;
+        t.step = 'O Woovi pediu aprovação. Aprovando o PIX pela API…';
+        await this.save();
+        await provider.approve(t.payout || t.id, t.cents, t.code).catch(() => {});
+        return;
+      }
       if (!t.end && manualApproval(t, info, this.now())) {
-        if (!t.authorize) { t.authorize = this.now(); await this.save(); }
+        if (!t.authorize || t.authorizeKind !== info.awaiting) { t.authorize ||= this.now(); t.authorizeKind = info.awaiting; await this.save(); }
         t.step = authorizeStep(info.awaiting, c.payBy);
         return;
       }
-      if (t.authorize) { delete t.authorize; await this.save(); }
+      if (t.authorize) { delete t.authorize; delete t.authorizeKind; await this.save(); }
       if (t.end) {
         t.step = 'PIX pago. Marcando no escrow…'; await this.save();
         await this.tx(t, E.calls.act(t.trade, E.Action.MarkPaid));

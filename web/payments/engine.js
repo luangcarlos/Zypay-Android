@@ -46,8 +46,8 @@ export function status(o) {
   if (o.failed) return o.error;
   if (o.needsSigner) return 'Confirme a senha para assinar as próximas etapas desta ordem.';
   if (o.queuedPix) return 'PIX autorizado. Aguardando a finalização dos blocos na Celo.';
-  if (o.authorize && !o.end) return o.authorize==='asaas' ? 'A instituição pede aprovação manual deste PIX. Aprove no app ou painel do Asaas (Token SMS ou APP).' :
-    'A instituição pede aprovação manual deste PIX. Aprove no painel da Woovi.';
+  if (o.authorize && !o.end) return o.authorize==='asaas' ? 'Aprove o PIX no Asaas: a instituição pede aprovação manual (Token SMS ou APP).' :
+    'Aprove o PIX no Woovi: a instituição pede aprovação manual no painel.';
   if (o.paying && !o.payout) return 'PIX sem resposta. Confira o extrato da instituição antes de qualquer ação.';
   if (o.payout && !o.end) return 'Aguardando confirmação do PIX pela instituição';
   if (o.readyPix && !o.end) return 'USDC recebido. O PIX só será enviado após a finalização na Celo.';

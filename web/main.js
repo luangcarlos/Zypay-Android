@@ -1062,7 +1062,7 @@ function notesAlert() {
   if (paid.length) toastVisual('O mediador informou o PIX pago. Confira com quem recebeu em Notificações.', false);
   const authorize = noteList().filter(t => t[4] === 'authorize' && !notesToasted.has(noteId(t)));
   for (const t of authorize) notesToasted.add(noteId(t));
-  if (authorize.length) toastVisual('A instituição pede aprovação manual de um PIX. Aprove no Asaas ou na Woovi. Veja em Notificações.', false);
+  if (authorize.length) toastVisual(authorize[0][0].split(' · ').pop() + '. Veja em Notificações.', false);
   if (recent.length) toastVisual(recent.length > 1 ? recent.length + ' negociações concluídas no Mercado.' : 'Negociação concluída no Mercado: ' + noteSummary(recent[0]) + '.');
 }
 const noteSummary = t => t[0].split(' · ')[0] + ', ' + t[2].replace(' · ', ' / ');
