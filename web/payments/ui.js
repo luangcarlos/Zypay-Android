@@ -9,6 +9,7 @@ import { suspiciousVotes } from './witnesses.js';
 import qrcode from './vendor/qrcode-generator/qrcode.js';
 import { hasSession } from '../auth/accounts.js';
 import { Action, State, escrowAddress, minBond } from './escrow.js';
+import { receiptPdf } from './pdf.js';
 
 const $ = id=>document.getElementById(id);
 const esc = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -232,6 +233,69 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     }
     movements.sort((a,b)=>b[5].created-a[5].created);
   };
+  // Comprovante completo (tela do extrato e PDF): dados do PIX e da rede numa lista
+  // de [rótulo, valor] em texto puro. Quem exibe faz o escape.
+  function receipt(o) {
+    const lines=[], add=(a,b)=>{ if (b!==undefined && b!==null && b!=='') lines.push([a,String(b)]); };
+    const esc0=o.escrow, d=o.agreement?.data||{};
+    const rate=esc0 ? o.price : d.price||o.price;
+    const gross=esc0 ? o.gross : d.gross||o.gross;
+    const cents=esc0 ? o.cents : d.cents;
+    const entry=movements.find(m=>m[5]===o);
+    let code; try { code=o.code ? pixCode(o.code) : null; } catch { code=null; }
+    add('Tipo',kindName(o));
+    add('Situação',status(o));
+    add('Data e horário',when(o.created));
+    if (o.done) add('Conclusão',when(o.done));
+    add('Identificação',o.id);
+    if (o.kind!=='zypay') {
+      lines.push('# Dados do PIX');
+      add('Valor da transferência',cents ? brl(cents) : '');
+      const name=o.receiver?.name || code?.name;
+      add(o.kind==='receivePix' ? 'Recebedor do PIX (mediador)' : 'Recebedor do PIX',name||'Não informado');
+      // O recebedor vem da instituição do mediador; se diferir do nome gravado no código, os dois aparecem.
+      if (o.receiver?.name && code?.name && o.receiver.name.toLowerCase()!==code.name.toLowerCase()) add('Nome no código PIX',code.name);
+      add('Banco de destino',o.receiver?.bank || 'Não informado pela instituição');
+      if (code?.key) add('Chave ou localização',code.key);
+      if (o.end) add('Identificador PIX (E2E)',o.end);
+    }
+    lines.push('# Dados da rede');
+    const from=esc0 ? (o.kind==='receivePix' ? o.mediator : o.client) : d.from||(o.sender?access.account.address:'');
+    const to=esc0 ? (o.kind==='receivePix' ? o.client : o.mediator) : d.to||o.to;
+    add('Carteira de origem',from);
+    add('Carteira de destino',to);
+    add('Valor em USDC',gross ? usdc(gross) : '');
+    if (entry?.[6]) add('Taxas cobradas',entry[6]);
+    else if (gross) add('Taxas cobradas','Nenhuma nesta carteira (comissão de 0,5% de '+usdc(fee(gross))+' paga pela outra parte)');
+    if (!esc0 && o.cost) add('Gás da rede (pago em USDC)',usdc(o.cost));
+    add('Valor por unidade USDC',rate ? price(rate) : '');
+    if (o.balanceBefore!==undefined) add('Saldo USDC antes',usdc(o.balanceBefore));
+    if (o.balance!==undefined) add('Saldo USDC após a transferência',usdc(o.balance));
+    add('Contrato escrow',esc0 ? (o.chainEscrow||escrowAddress()||'') : 'Sem escrow (envio direto na Celo)');
+    if (esc0) add('Caução do mediador',usdc(o.chain?.bond||minBond(o.gross)));
+    const hashes=o.txs?.length && esc0 ? o.txs : o.hashes||[];
+    hashes.forEach((h,i)=>add(hashes.length>1 ? 'Transação na Celo '+(i+1) : 'Transação na Celo',typeof h==='string' ? h : h?.hash));
+    if (o.peer) add('Nó da outra parte',o.peer);
+    add('Moeda e rede','USDC · Celo (42220)');
+    return {title:kindName(o),amount:entry?.[2]||'',lines};
+  }
+  async function shareReceipt(id) {
+    const o=engine?.order(id) || engine?.escrow?.trade(id);
+    check(o,'Movimentação não encontrada.');
+    const r=receipt(o);
+    const blob=receiptPdf({title:'Comprovante · '+r.title,subtitle:r.amount,lines:r.lines,
+      footer:'Comprovante gerado no aparelho pelo Zypay em '+when(Date.now())+'. Confira as transações em um explorador da rede Celo e o PIX no banco.'});
+    const name='comprovante-zypay-'+String(o.id).slice(0,8)+'.pdf';
+    if (window.ZypayAndroid?.sharePdf) return window.ZypayAndroid.sharePdf(blob,name);
+    const file=new File([blob],name,{type:'application/pdf'});
+    if (navigator.canShare?.({files:[file]})) {
+      try { await navigator.share({files:[file],title:'Comprovante Zypay'}); return; }
+      catch (err) { if (err.name==='AbortError') return; }
+    }
+    const url=URL.createObjectURL(blob), a=document.createElement('a');
+    a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),2000);
+  }
   const sideFor = kind => kind==='payPix'?'Compra':'Venda';
   const liquidity = kind => { try { return engine?.liquidity(kind) || 0; } catch { return 0; } };
   const available = kind => liquidity(kind)>0;
@@ -613,10 +677,21 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (o.id!==current?.id) shown='';
     const c=o.chain||{}, st=c.state??0, value=n=>paired(n,o.price), client=o.role==='client';
     let html=`<h2>${kindName(o)}</h2><p id="orderStatus" role="status">${esc(status(o))}</p>`;
-    html+=row('PIX',brl(o.cents))+row('Preço por USDC',price(o.price))+row('Valor',value(o.gross));
-    if (o.kind==='payPix') html+=row('Comissão de 0,5% (no contrato)',value(fee(o.gross)));
-    html+=row('Caução',value(c.bond||minBond(o.gross)))+row('Contrato',escrowAddress()||'')+row('Nó',o.peer);
-    if (o.code) { try { const p=pixCode(o.code); html+=row('Nome no PIX',p.name)+row('Chave ou localização',p.key); } catch {} }
+    // Dados do PIX e da rede, os mesmos do extrato.
+    let p=null; try { p=o.code ? pixCode(o.code) : null; } catch {}
+    html+='<h4 class="market-subhead">Dados do PIX</h4>'+
+      row(o.kind==='receivePix'?'Recebedor do PIX (mediador)':'Recebedor do PIX',o.receiver?.name||p?.name||'Não informado')+
+      (o.receiver?.name && p?.name && o.receiver.name.toLowerCase()!==p.name.toLowerCase() ? row('Nome no código PIX',p.name) : '')+
+      row('Banco de destino',o.receiver?.bank||'Não informado pela instituição')+row('Valor da transferência',brl(o.cents));
+    if (p?.key) html+=row('Chave ou localização',p.key);
+    const payer=o.kind==='receivePix' ? o.role==='mediator' : o.role==='client';
+    html+='<h4 class="market-subhead">Dados da rede</h4>'+
+      row('Carteira de origem',o.kind==='receivePix'?o.mediator:o.client)+row('Carteira de destino',o.kind==='receivePix'?o.client:o.mediator)+
+      row('Valor em USDC',usdc(o.gross))+row('Valor por unidade USDC',price(o.price))+
+      row(payer?'Taxas cobradas (comissão de 0,5% no contrato)':'Comissão de 0,5% (paga pela outra parte)',value(fee(o.gross)));
+    if (o.balanceBefore!==undefined) html+=row('Saldo USDC antes',usdc(o.balanceBefore));
+    if (o.balance!==undefined) html+=row('Saldo USDC após a transferência',usdc(o.balance));
+    html+=row('Caução do mediador',value(c.bond||minBond(o.gross)))+row('Contrato escrow',escrowAddress()||'')+row('Nó',o.peer);
     if (c.payBy && st===State.Funded) html+=row(o.kind==='receivePix'?'Prazo para o PIX':'Prazo para o mediador pagar',when(c.payBy*1000));
     if (c.releaseBy && st>=State.Paid && !o.done) html+=row('Prazo para liberar ou contestar',when(c.releaseBy*1000));
     if (o.end) html+=row('Identificador PIX',o.end);
@@ -792,8 +867,11 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     const arm=own.length && engine?.account.protected && !engine.mediationSecret() ?
       '<p class="error">Sua oferta está publicada, mas a mediação automática está pausada. Confirme a senha de transações para voltar a atender.</p>'+
       btn('armMediation','Confirmar senha e voltar a mediar') : '';
-    const mine=own.length ? '<h4 class="market-subhead">Sua oferta</h4>'+arm+own.map(o=>offer(o,true)).join('')+
-      '<h4 class="market-subhead">Ofertas de '+side.toLowerCase()+' da rede</h4>' : '';
+    const held=engine?.reserved?.()||0;
+    const frozenNote=(held ? '<p class="hint">USDC congelado nas suas ofertas e mediações: '+usdc(held)+'. Esse saldo não sai em outras transferências enquanto a oferta estiver aberta.</p>' : '')+
+      (engine?.offerNotice ? '<p class="error">'+esc(engine.offerNotice)+'</p>' : '');
+    const mine=(own.length ? '<h4 class="market-subhead">Sua oferta</h4>'+frozenNote+arm+own.map(o=>offer(o,true)).join('') : frozenNote)+(own.length ?
+      '<h4 class="market-subhead">Ofertas de '+side.toLowerCase()+' da rede</h4>' : '');
     return limit+mine+(other.length ? other.map(o=>offer(o,false)).join(''):'<p>Sem ofertas disponíveis.</p>')+
       pagination(page,all.length,offerSize,'offerGo');
   }
@@ -834,7 +912,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     execute(async e=>{
       const n=units(qty),p=units(unit);
       const confirmed=await ask('Publicar oferta de '+side.toLowerCase()+'?',
-        usdc(n)+' a '+price(p)+' por USDC. A oferta atende uma operação em até 15 minutos.','Publicar');
+        usdc(n)+' a '+price(p)+' por USDC. O app confere a instituição e o saldo USDC e congela '+
+        (side==='Venda'?'o valor, a comissão e a caução de 20%':'a caução de 20%')+' enquanto a oferta estiver aberta.','Publicar');
       if (!confirmed) return false;
       // Com senha de transações, ela é pedida uma vez aqui: as entregas da mediação ficam automáticas.
       let second;
@@ -852,7 +931,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     },ok=>{if(ok){$('marketQty').form.reset();$('marketTotal').textContent=brl(0);toast('Oferta publicada.');}
       if ($('payError')) $('payError').textContent='';});
   }
-  return {start,end,leave,review,receivePage,receive,pendingHtml,expiredNotes,offersHtml,offerGo,pixAvailability,marketReview,
+  return {start,end,leave,review,receivePage,receive,pendingHtml,expiredNotes,offersHtml,offerGo,pixAvailability,marketReview,receipt,shareReceipt,
     engine:()=>engine,
     balance:async()=>balance(access.account.address),
     valuation(amount,lastPrice) {

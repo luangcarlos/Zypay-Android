@@ -34,6 +34,7 @@ export const backoff = n => Math.min(30000*2**Math.max(0,n-1),1800000);
 export const old = o => !o.escrow && o.expires <= now() && !o.txs && !o.hashes && !o.credit && !o.pixPaid;
 export const canStop=o=>['payPix','zypay'].includes(o.kind) && o.sender && o.txs && (o.plan || o.txs.length===3) && !o.probeAck &&
   !o.txs[1]?.attempts && !o.txs[1]?.sent;
+export const frozen = 'Parte do seu saldo USDC está congelada nas suas ofertas do Mercado. Cancele a oferta ou transfira um valor menor.';
 export const pending = o => !o.done && !o.failed && (o.escrow || !old(o) || o.kind === 'receivePix' && o.ref);
 export function status(o) {
   if (o.escrow) return escrowStatus(o);
@@ -235,6 +236,48 @@ export class Engine {
     this.mediation=null;
     return null;
   }
+  // USDC congelado: o que as ofertas abertas e as mediações ainda não travadas no contrato
+  // precisam manter na carteira. As outras saídas do app não usam esse saldo.
+  reserved(except,withGas=true) {
+    const t=now();
+    let total=0, gas=false;
+    for (const o of this.state.offers||[]) {
+      if (o.closed || o.expires<=t || o.id===except) continue;
+      if (o.escrow===1) { total+=EscrowDesk.need(o.side,o.qty); gas=true; }
+      else if (o.side==='Venda') total+=o.qty+fee(o.qty);
+    }
+    for (const o of this.state.orders||[]) {
+      const d=o.agreement?.data;
+      if (o.maker && o.sender && !o.hashes && pending(o) && valid(d?.gross)) total+=d.gross+fee(d.gross);
+    }
+    for (const x of this.state.escrows||[]) {
+      if (x.role!=='mediator' || x.done || x.failed || x.chain?.state>0 || !valid(x.gross)) continue;
+      total+=x.kind==='receivePix' ? x.gross+fee(x.gross)+EscrowDesk.need('Compra',x.gross) : EscrowDesk.need('Compra',x.gross);
+      gas=true;
+    }
+    return total+(gas && withGas?50000:0);
+  }
+  // Saldo livre para transferências e novas ofertas (saldo na Celo menos o congelado).
+  async free() {
+    const funds=await celo.balance(this.account.address);
+    return {funds,reserved:this.reserved(),free:Math.max(0,funds-this.reserved())};
+  }
+  // Retira as ofertas que o saldo na Celo deixou de cobrir (USDC movido fora do app).
+  async guardOffers() {
+    if (this.guarding > now()-120000) return;
+    this.guarding=now();
+    const own=(this.state.offers||[]).filter(o=>!o.closed && o.expires>now());
+    if (!own.some(o=>o.escrow===1 || o.side==='Venda')) return;
+    const funds=await celo.balance(this.account.address).catch(()=>null);
+    if (funds===null) return;
+    for (const o of own.sort((a,b)=>b.expires-a.expires)) {
+      if (funds>=this.reserved()) break;
+      o.closed=true;
+      this.offerNotice='Sua oferta de '+o.side.toLowerCase()+' foi retirada: o saldo USDC ficou abaixo do valor congelado.';
+      await this.save();
+      await this.mesh.announce(o,true).catch(()=>{});
+    }
+  }
   async createOffer(side,qty,price,second) {
     check(['Compra','Venda'].includes(side) && valid(qty) && valid(price));
     if (this.account.protected) await this.armMediation(second,now()+15*60000+7200000);
@@ -245,14 +288,23 @@ export class Engine {
     check(cents<=5000 || this.account.protected,'Cadastre a senha de transações antes de oferecer mais de R$ 50.');
     check(!this.state.offers.some(o=>!o.closed && o.side===side && o.expires>now()),
       'Cancele a oferta anterior deste tipo.');
-    const funds = await celo.balance(this.account.address);
-    if (side === 'Venda') check(funds >= qty+fee(qty),'Saldo USDC insuficiente.');
+    // As duas ofertas conferem a instituição (compra: saldo para pagar os PIX; venda: a
+    // instituição responde para gerar as cobranças) e o USDC livre, que fica congelado.
+    if (side === 'Venda') await provider.balance();
     else await provider.funds(cents);
+    const funds = await celo.balance(this.account.address);
+    // O gás (0,05 USDC) entra uma vez só, em escrowNeed.
+    const free = funds - this.reserved(undefined,!this.escrow);
+    const escrowNeed = EscrowDesk.need(side,qty)+50000;
+    if (this.escrow) check(free >= escrowNeed,side==='Venda' ?
+      'Saldo USDC livre insuficiente: a oferta congela '+(escrowNeed/1e6).toFixed(2)+' USDC (valor, comissão, caução de 20% e gás).' :
+      'Saldo USDC livre insuficiente para a caução: a oferta congela '+(escrowNeed/1e6).toFixed(2)+' USDC (20% do valor e gás).');
+    else if (side === 'Venda') check(free >= qty+fee(qty),'Saldo USDC livre insuficiente.');
     this.assert();
     const offer = {id:crypto.randomUUID(),side,qty,price,expires:expiry(),binding:provider.binding};
-    // Com saldo para a caução (e o gás), a oferta passa a usar o escrow da rede principal.
-    // Clientes antigos seguem pelo fluxo anterior na mesma oferta.
-    if (this.escrow && this.escrow.canSign() && funds >= EscrowDesk.need(side,qty)+50000) offer.escrow=1;
+    // Com o escrow, a oferta usa o contrato da rede principal. Clientes antigos seguem
+    // pelo fluxo anterior na mesma oferta.
+    if (this.escrow && this.escrow.canSign()) offer.escrow=1;
     this.state.offers = this.state.offers.filter(o=>!o.closed && o.expires>now());
     this.state.offers.push(offer);
     // Autoriza o escrow a puxar o valor da oferta já na publicação: cada negociação
@@ -396,6 +448,9 @@ export class Engine {
       check(!this.state.orders.some(o=>o.code===code && pending(o)),'Já existe um pagamento pendente para este código.');
     }
     const side = kind === 'payPix' ? 'Compra' : 'Venda';
+    // Mesmas regras no app e na API: pergunta aos mediadores com escrow se estão prontos
+    // (saldo, caução e instituição) antes de calcular a liquidez.
+    if (this.escrow) await this.escrow.probe(this.mesh.offers().filter(o=>o.escrow===1 && o.side===side)).catch(()=>{});
     const max = this.liquidity(kind);
     check(cents <= max, liquidityShortage(max));
     // Oferta fora da faixa de preço justo (cotação externa) nunca é usada.
@@ -421,8 +476,8 @@ export class Engine {
       }
       // Mediador com escrow: sem envio de teste; o contrato garante as duas pontas.
       if (offer.escrow===1 && this.escrow) {
-        try { return await this.escrow.start(kind,offer,cents,code); }
-        catch (err) { this.assert(); if (/Saldo USDC insuficiente|Valor do PIX divergente/.test(err.message)) throw err; reason=err.message; continue; }
+        try { return await this.escrow.start(kind,offer,cents,code,api); }
+        catch (err) { this.assert(); if (/Saldo USDC|Valor do PIX divergente/.test(err.message)) throw err; reason=err.message; continue; }
       }
       Object.assign(req,await this.presentation(req.id,offer.node,this.me));
       let result;
@@ -677,6 +732,8 @@ export class Engine {
     if (o.kind==='receivePix') check(o.credit,'Aguardando a confirmação do PIX.');
     const q = await celo.quote(o.agreement.data,o.tag);
     check(q.net>=o.agreement.data.minimum,'A taxa aumentou além do limite combinado. Atualize a cotação.');
+    // A mediação usa o próprio saldo congelado; as demais saídas não podem usá-lo.
+    if (!o.maker) check(q.available-this.reserved()>=q.required,frozen);
     return q;
   }
   cancelApi() {
@@ -1072,7 +1129,7 @@ export class Engine {
   async heartbeat() {
     if (this.syncing || !this.active() || this.broken) return;
     this.syncing = true;
-    try { await this.mesh.sync(); }
+    try { await this.mesh.sync(); if (this.unlocked()) await this.guardOffers(); }
     catch {}
     finally { this.syncing = false; }
   }

@@ -876,49 +876,29 @@ function wireMovements() {
     };
   });
 }
+const escText = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+// Extrato numa tela só: dados do PIX, da rede, data, identificação e contrato escrow.
 function movementDetail(i) {
   if (!access.active()) return;
   const t = movements[i];
   if (!t) return;
   const back = visualPage;
+  const r = payments.receipt(t[5]);
+  const open = !t[5].done && !t[5].failed;
   $('screen').innerHTML =
-    `<button class="link back" data-action="navigate|${back}">${ico('back')} Voltar</button><section class="panel"><div class="receipt-brand">Zypay</div><div class="visual-status"><span class="success">${ico('check')}</span><h2>${t[0]}</h2><strong style="font-size:30px">${t[2]}</strong>${transactionStatus(t)}</div>${[
-      ['Data e horário', t[1]],
-      ['Identificação', t[5].id],
-      ...(t[6] ? [['Taxas pagas', t[6]]] : []),
-      ...(t[5].escrow ? [
-      ['Origem', t[5].kind === 'receivePix' ? t[5].mediator : t[5].client],
-      ['Destino', t[5].kind === 'receivePix' ? t[5].client : t[5].mediator],
-      ['Contrato', t[5].chainEscrow || ''],
-      ['Transações', (t[5].txs || []).join(' ') || 'Nenhuma nesta carteira'],
-      ['Moeda', 'USDC - Celo']] : [
-      ['Origem', t[5].agreement.data.from],
-      ['Destino', t[5].agreement.data.to],
-      ...((t[5].plan?.limits.length||t[5].hashes.length)===3 ? [['Teste',t[5].hashes[0]]] : []),
-      ['Envio', t[5].stopped ? 'Interrompido após o teste' : t[5].hashes[(t[5].plan?.limits.length||t[5].hashes.length)-2]||'Aguardando assinatura'],
-      ['Comissão', t[5].hashes[(t[5].plan?.limits.length||t[5].hashes.length)-1]||'Não enviada'],
-      ['Moeda', 'USDC - Celo']])
-    ]
-      .map(([a, b]) => `<div class="review-line"><span>${a}</span><b style="overflow-wrap:anywhere;max-width:68%">${b}</b></div>`)
-      .join(
-        ''
-      )}<button class="secondary" data-action="showOrder|${t[5].id}">Detalhes da negociação</button>
-      <button class="primary" data-action="shareMovement|${t[5].id}">Compartilhar comprovante</button></section>`;
+    `<button class="link back" data-action="navigate|${back}">${ico('back')} Voltar</button><section class="panel"><div class="receipt-brand">Zypay</div><div class="visual-status"><span class="success">${ico('check')}</span><h2>${t[0]}</h2><strong style="font-size:30px">${t[2]}</strong>${transactionStatus(t)}</div>${r.lines
+      .map(l => typeof l === 'string'
+        ? `<h4 class="market-subhead">${escText(l.replace(/^#\s*/, ''))}</h4>`
+        : `<div class="review-line"><span>${escText(l[0])}</span><b style="overflow-wrap:anywhere;max-width:68%">${escText(l[1])}</b></div>`)
+      .join('')}${open || t[5].failed ? `<button class="secondary" data-action="showOrder|${t[5].id}">${open ? 'Acompanhar a negociação' : 'Ver a falha e a reputação do nó'}</button>` : ''}
+      <button class="primary" data-action="shareMovement|${t[5].id}">Compartilhar comprovante (PDF)</button></section>`;
   window.scrollTo(0, 0);
 }
 async function shareMovement(id) {
   const t = movements.find(item=>item[5].id===id);
   if (!t || !t[5].done) return toastVisual('Aguarde a conclusão da transferência.',false);
-  const text = ['Zypay',t[0],t[2],t[1],t[5].id,...(t[5].hashes || t[5].txs || [])].join(' | ');
-  try {
-    if (navigator.share) await navigator.share({ title: 'Comprovante Zypay', text });
-    else {
-      await navigator.clipboard.writeText(text);
-      toastVisual('Comprovante copiado.');
-    }
-  } catch (e) {
-    if (e.name !== 'AbortError') toastVisual('Não foi possível compartilhar.', false);
-  }
+  try { await payments.shareReceipt(id); }
+  catch (e) { if (e?.name !== 'AbortError') toastVisual('Não foi possível gerar o comprovante.', false); }
 }
 function headerVisual() {
   let el = $('visualTools');

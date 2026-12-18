@@ -339,6 +339,32 @@ class MainActivity : Activity() {
                         putExtra(Intent.EXTRA_TITLE,"Zypay-backup.zypay")
                     },SAVE)
                 }
+                "sharePdf" -> {
+                    val args=JSONObject(data)
+                    val name=requireNotNull(Policy.pdfName(args.getString("name")))
+                    val bytes=Base64.decode(args.getString("data"),Base64.NO_WRAP)
+                    check(Policy.pdfBytes(bytes))
+                    io.execute {
+                        try {
+                            val dir=ReceiptProvider.receiptDir(cacheDir).apply { mkdirs() }
+                            // Mantém só o comprovante atual na pasta de cache.
+                            dir.listFiles()?.forEach { it.delete() }
+                            java.io.File(dir,name).writeBytes(bytes)
+                            val uri=Uri.parse("content://$packageName.comprovantes/$name")
+                            val send=Intent(Intent.ACTION_SEND).apply {
+                                type="application/pdf"
+                                putExtra(Intent.EXTRA_STREAM,uri)
+                                putExtra(Intent.EXTRA_SUBJECT,"Comprovante Zypay")
+                                clipData=android.content.ClipData.newRawUri(name,uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runOnUiThread {
+                                try { startActivity(Intent.createChooser(send,"Compartilhar comprovante")); reply(id,true) }
+                                catch(_:Exception){ reply(id,false) }
+                            }
+                        } catch(_:Exception){ reply(id,false) }
+                    }
+                }
                 "chunk","finish","cancel" -> io.execute {
                     if(token.isEmpty() || data.substringBefore(':')!=token) return@execute reply(id,false)
                     try {

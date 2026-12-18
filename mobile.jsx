@@ -102,6 +102,12 @@ async function saveBackup(blob) {
     throw err;
   }
 }
+// Comprovante em PDF: o Android grava no cache e abre o "Compartilhar" do sistema.
+async function sharePdf(blob,name) {
+  const bytes=new Uint8Array(await blob.arrayBuffer());
+  if (bytes.length>1024*1024) throw Error('Comprovante grande demais.');
+  await request('sharePdf',JSON.stringify({name,data:base64(bytes)}));
+}
 const base64=bytes=>{let s='';for(const b of bytes)s+=String.fromCharCode(b);return btoa(s);};
 const unbase64=text=>Uint8Array.from(atob(text),c=>c.charCodeAt(0));
 // Envelope AES-256-GCM em chave do Android Keystore (StrongBox quando houver), exigindo biometria forte
@@ -117,7 +123,7 @@ const deviceKey=Object.freeze({
     return unbase64(await request('open',JSON.stringify({value:base64(sealed),aad:base64(aad)})));
   }
 });
-Object.defineProperty(window,'ZypayAndroid',{value:Object.freeze({navigation,saveBackup,deviceKey})});
+Object.defineProperty(window,'ZypayAndroid',{value:Object.freeze({navigation,saveBackup,sharePdf,deviceKey})});
 document.addEventListener('click',event=>{
   const a=event.target.closest('a[href]');
   if (!a) return;

@@ -5,6 +5,8 @@ import {localRelease} from '../payments/release.js';
 import {digest,check,invoiceCode,parseInvoice,pixCode,valid,uuid} from '../payments/rules.js';
 import {exchange,invoiceBRL,centsFor} from '../payments/prices.js';
 import {balance} from '../payments/celo.js';
+import {fee} from '../payments/rules.js';
+import {State,escrowAddress} from '../payments/escrow.js';
 
 const read=owner=>accessStore(owner,state=>state.api);
 export async function apiSettings(owner) {
@@ -25,15 +27,32 @@ export async function configure(account,password,second,host,action,active) {
     return secret;
   },true);
 }
-function transaction(o,includeCode=true) {
+// Negociação PIX com o escrow (sem etapa de teste): mesmo formato das demais ordens.
+function escrowTransaction(t,includeCode=true) {
+  const st=t.chain?.state??0, client=t.role==='client';
+  const status=t.done?(t.settled==='buyer'||t.settled==='split'?'concluida':'devolvida'):t.failed?'falhou':
+    t.pending?'pendente':client && t.kind==='payPix' && !t.funded?'aguardando_autorizacao':'processando';
+  const code=includeCode && client && t.kind==='receivePix' && !t.pending && !t.done && !t.failed && st===State.Funded ? t.code : null;
+  const done=!!t.done && status==='concluida';
+  return {id:t.id,tipo:t.kind,status,concluida:done,criada_em:t.created,validade:t.expires,
+    centavos:t.cents,usdc_micro:t.gross,preco_micro:t.price,liquido_micro:t.kind==='payPix'?t.gross-fee(t.gross):t.gross,
+    comissao_micro:fee(t.gross),origem:t.kind==='receivePix'?t.mediator:t.client,destino:t.kind==='receivePix'?t.client:t.mediator,
+    hashes:t.txs||[],fim:t.done||null,pix_id:t.end||undefined,codigo:code||undefined,etapa:code?'integral':undefined,
+    escrow:escrowAddress()||undefined,caucao_micro:t.chain?.bond||undefined,
+    recebedor:t.receiver?.name||undefined,banco:t.receiver?.bank||undefined,situacao:t.step||t.error||undefined};
+}
+const find=(e,id)=>e.order(id)||e.escrow?.trade(id);
+export function transaction(o,includeCode=true) {
   check(o,'Transação não encontrada.');
+  if (o.escrow) return escrowTransaction(o,includeCode);
   const d=o.agreement?.data||o;
   const expired=o.expires<=Date.now() && !o.hashes && !o.credit;
   const status=o.done?'concluida':o.failed?'falhou':o.archived?'conciliar':expired?'expirada':
     o.hashes?'processando':o.sender?'aguardando_autorizacao':'pendente';
   const code=includeCode && !o.archived && !expired && !o.done && !o.failed && !o.hashes &&
     (o.kind==='zypay' && o.node && !o.peer?invoiceCode(o):o.kind==='receivePix' && !o.maker && !o.pixPaid?o.code:null);
-  return {id:o.id,tipo:o.kind,status,concluida:!!o.done,criada_em:o.created,validade:o.expires,
+  let name; try { name=o.code ? pixCode(o.code).name : undefined; } catch {}
+  return {id:o.id,tipo:o.kind,status,concluida:!!o.done,criada_em:o.created,validade:o.expires,recebedor:name,
     centavos:d.cents||null,usdc_micro:d.gross,preco_micro:d.price||null,liquido_micro:o.net,
     origem:d.from,destino:d.to,hashes:o.hashes||[],fim:o.done||null,pix_id:o.end||undefined,
     codigo:code||undefined,etapa:code && o.kind==='receivePix'?(o.pixChecked?'restante':'teste'):undefined};
@@ -45,7 +64,7 @@ async function lookup(e,key,expected) {
   const id=await digest(['zy-api-1',key]);
   const prior=e.state.apiRequests?.[id];
   if (prior && expected && prior.digest!==expected) failure(409,'Essa chave já identifica outro pedido.');
-  const order=e.state.orders.find(o=>o.api===id);
+  const order=e.state.orders.find(o=>o.api===id)||(e.state.escrows||[]).find(t=>t.api===id);
   return {id,prior,order};
 }
 export async function dispatch(e,{action,params:p,key},stillActive) {
@@ -58,11 +77,17 @@ export async function dispatch(e,{action,params:p,key},stillActive) {
   }
   if (action==='extrato') {
     check(Number.isSafeInteger(p.offset) && p.offset>=0);
-    return {total:e.state.orders.length,itens:e.state.orders.slice(p.offset,p.offset+10).map(o=>transaction(o,false))};
+    const all=[...e.state.orders,...(e.state.escrows||[])].sort((a,b)=>b.created-a.created);
+    return {total:all.length,itens:all.slice(p.offset,p.offset+10).map(o=>transaction(o,false))};
   }
   if (action==='transacao'||action==='confirmar') {
-    if (!uuid(p.id) || !e.order(p.id)) failure(404,'Transação não encontrada.');
-    const o=e.order(p.id);
+    if (!uuid(p.id) || !find(e,p.id)) failure(404,'Transação não encontrada.');
+    const o=find(e,p.id);
+    // No escrow, travar o USDC do Pagar PIX é autorizado em Transferências (Transferir), como no app.
+    if (action==='confirmar' && o.escrow) {
+      if (!o.funded) failure(409,'Autorize em Transferências: Transferir trava o USDC no escrow.');
+      return transaction(o);
+    }
     if (action==='confirmar' && !o.hashes) {
       if (!o.api || e.apiPermit?.id!==p.id) failure(409,'A ordem não possui autorização vigente.');
       await e.confirmApi(o,stillActive);

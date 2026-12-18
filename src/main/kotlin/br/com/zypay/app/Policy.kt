@@ -103,6 +103,12 @@ object Policy {
     fun backupHeader(bytes: ByteArray) =
         bytes.size >= 15 && String(bytes, 0, 15, Charsets.UTF_8) == "ZYPAY-BACKUP-2\n"
 
+    // Comprovante em PDF gerado pela PWA: nome fixo e conteúdo começando por %PDF-, até 1 MB.
+    private val pdfPattern = Regex("^comprovante-zypay-[0-9a-f-]{1,36}\\.pdf$")
+    fun pdfName(name: String): String? = name.takeIf { pdfPattern.matches(it) }
+    fun pdfBytes(bytes: ByteArray) =
+        bytes.size in 64..(1024 * 1024) && String(bytes, 0, 5, Charsets.ISO_8859_1) == "%PDF-"
+
     fun nfcPayload(data: String) = data.length in 10..2048 && (data.startsWith("ZYPAY1") || data.startsWith("ZYPAY2"))
 
     // Ações que iniciam algo (arquivo, NFC, outro aplicativo) exigem a tela desbloqueada. Continuações de uma

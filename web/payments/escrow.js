@@ -102,7 +102,7 @@ export async function readTrade(rpc, id, chain = 42220) {
 export function checkLock(t, {seller, buyer, amount, mediatorSells, state}, at = Math.floor(Date.now()/1000)) {
   check(valid(amount) && t.seller === seller.toLowerCase() && t.buyer === buyer.toLowerCase() &&
     t.sellerIsMediator === mediatorSells && t.amount === amount && t.fee >= fee(amount) &&
-    t.bond >= minBond(amount) && t.releaseWindow <= releaseWindow && t.advance <= gasAdvance,
+    t.bond >= minBond(amount) && t.releaseWindow <= releaseWindow && t.payWindow <= payWindow && t.advance <= gasAdvance,
     'O escrow não corresponde à negociação.');
   check(t.state === state, 'O escrow não está no estado esperado.');
   if (state === State.Funded) check(t.payBy - at >= 300, 'Prazo do escrow quase vencido.');
