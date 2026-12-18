@@ -2554,10 +2554,10 @@ button:active:not(:disabled):not(.eye) {
 .tx-paid {
   color: var(--warn);
 }
+/* Em andamento sem borda lateral (pedido do Luan, 18/12): o relógio e o texto já indicam o estado. */
 .movement.st-failed,
 .movement.st-dispute,
-.movement.st-paid,
-.movement.st-pending {
+.movement.st-paid {
   border-left: 3px solid transparent;
   padding-left: 10px;
 }
@@ -2565,8 +2565,7 @@ button:active:not(:disabled):not(.eye) {
   border-left-color: var(--bad);
 }
 .movement.st-dispute,
-.movement.st-paid,
-.movement.st-pending {
+.movement.st-paid {
   border-left-color: var(--warn);
 }
 .receipt-hero.st-failed .success {

@@ -7,7 +7,7 @@ import {digest,check,invoiceCode,parseInvoice,pixCode,valid,uuid} from '../payme
 import {exchange,invoiceBRL,centsFor} from '../payments/prices.js';
 import {balance} from '../payments/celo.js';
 import {fee} from '../payments/rules.js';
-import {State,escrowAddress} from '../payments/escrow.js';
+import {State,escrowAddress,tradeTerms} from '../payments/escrow.js';
 
 const read=owner=>accessStore(owner,state=>state.api);
 export async function apiSettings(owner) {
@@ -42,8 +42,8 @@ function escrowTransaction(t,includeCode=true) {
   const code=includeCode && client && t.kind==='receivePix' && !t.pending && !t.done && !t.failed && st===State.Funded ? t.code : null;
   const done=!!t.done && status==='concluida';
   return {id:t.id,tipo:t.kind,status,concluida:done,criada_em:t.created,validade:t.expires,
-    centavos:t.cents,usdc_micro:t.gross,preco_micro:t.price,liquido_micro:t.kind==='payPix'?t.gross-fee(t.gross):t.gross,
-    comissao_micro:fee(t.gross),origem:t.kind==='receivePix'?t.mediator:t.client,destino:t.kind==='receivePix'?t.client:t.mediator,
+    centavos:t.cents,usdc_micro:t.gross,preco_micro:t.price,liquido_micro:tradeTerms(t).amount,
+    comissao_micro:tradeTerms(t).fee,gas_mediador_micro:tradeTerms(t).gas,total_cliente_micro:tradeTerms(t).client,origem:t.kind==='receivePix'?t.mediator:t.client,destino:t.kind==='receivePix'?t.client:t.mediator,
     hashes:t.txs||[],fim:t.done||null,pix_id:t.end||undefined,codigo:code||undefined,etapa:code?'integral':undefined,
     escrow:escrowAddress()||undefined,caucao_micro:t.chain?.bond||undefined,
     recebedor:t.receiver?.name||undefined,banco:t.receiver?.bank||undefined,situacao:t.step||t.error||undefined};

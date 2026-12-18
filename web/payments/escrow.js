@@ -28,6 +28,29 @@ export const bondShare = 20;            // caução mínima: 20% do valor da neg
 export const gasAdvance = 20000;        // 0,02 USDC adiantados a quem recebe, para pagar o gás do "paguei"
 export const minBond = amount => Math.ceil(amount * bondShare / 100);
 
+// Regra do Luan (18/12): no PIX, a comissão de 0,5% e o gás são de quem usa o Zypay (quem paga
+// ou recebe PIX pelo app). O mediador do Mercado e quem paga/recebe por app de terceiros não pagam.
+// O contrato não muda: ele só exige comissão >= 0,5% para a carteira oficial. Quem arca com ela
+// sai dos valores travados, que os dois apps conferem no contrato antes de qualquer envio
+// (checkLock com o valor exato). Um app adulterado que proponha outros valores é recusado.
+export const mediatorGas = 20000;       // 0,02 USDC: gás do mediador (travar, liberar, contestar)
+// gross: USDC equivalente ao valor do PIX na cotação da oferta.
+// amount: o que o contrato entrega ao buyer; fee: comissão; client: quanto sai ou entra na carteira de quem usa o Zypay.
+export function pixTerms(kind, gross) {
+  const g = mediatorGas;
+  if (kind === 'receivePix') { const f = fee(gross); return { amount: gross - f - g, fee: f, gas: g, client: gross - f - g }; }
+  // O contrato exige comissão >= 0,5% do valor entregue (aqui, PIX + gás do mediador).
+  const f = fee(gross + g);
+  return { amount: gross + g, fee: f, gas: g, client: gross + g + f };
+}
+// Valores de uma negociação gravada. Sem a marca payer (combinada antes da regra nova ou com
+// mediador de versão anterior), o mediador paga a comissão como antes.
+export function tradeTerms(t) {
+  if (t.payer) return pixTerms(t.kind, t.gross);
+  const f = fee(t.gross);
+  return t.kind === 'receivePix' ? { amount: t.gross, fee: f, gas: 0, client: t.gross } : { amount: t.gross - f, fee: f, gas: 0, client: t.gross };
+}
+
 export const State = Object.freeze({None:0,Open:1,Funded:2,Paid:3,Disputed:4,Released:5,Refunded:6,Settled:7});
 export const Action = Object.freeze({MarkPaid:0,Release:1,Cancel:2,Dispute:3});
 
