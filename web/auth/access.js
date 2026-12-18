@@ -255,13 +255,14 @@ export function createAccess(ico, onEnter, onExit, onUpdate) {
   function change(kind, success) {
     if (!active()) return;
     const transaction=kind==='transaction';
+    const removal=kind==='removeTransaction';
     const rename = kind === 'username';
     const wallet = kind === 'wallet';
-    const error = $(transaction?'transactionError':wallet ? 'walletError' : rename ? 'accountUserError' : 'accountPasswordError');
+    const error = $(removal?'removeTransactionError':transaction?'transactionError':wallet ? 'walletError' : rename ? 'accountUserError' : 'accountPasswordError');
     const form = error.closest('form');
     const initial = current;
     run(form, error, async () => {
-      const input = $(transaction?'transactionLogin':wallet ? 'walletPassword' : rename ? 'renamePassword' : 'accountCurrent');
+      const input = $(removal?'removeTransactionLogin':transaction?'transactionLogin':wallet ? 'walletPassword' : rename ? 'renamePassword' : 'accountCurrent');
       const password = input.value;
       input.value = '';
       if (rename) $('accountUserSuccess').textContent = '';
@@ -276,9 +277,10 @@ export function createAccess(ico, onEnter, onExit, onUpdate) {
         if (valid() && !document.hidden) success(secret);
         return;
       }
-      const changes = transaction ? {transaction:$('transactionNew').value,old:$('transactionOld')?.value} : wallet ? { createWallet: true }
+      const changes = removal ? {removeTransaction:true,old:$('removeTransactionOld').value} : transaction ? {transaction:$('transactionNew').value,old:$('transactionOld')?.value} : wallet ? { createWallet: true }
         : rename ? { username: $('accountUser').value } : { password: $('accountNew').value };
       if (kind === 'password') confirmMatch(changes.password, $('accountConfirm').value);
+      if (removal) $('removeTransactionOld').value='';
       if (transaction) {
         confirmMatch(changes.transaction,$('transactionConfirm').value);
         if ($('transactionOld')) $('transactionOld').value='';

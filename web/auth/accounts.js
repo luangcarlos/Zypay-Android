@@ -333,7 +333,11 @@ export function readPrivateKey(current, password,second) {
 export function updateAccount(current, password, changes, stillActive) {
   return exclusive(async db => {
     const entry = await reauthenticate(db, current, password);
-    if (changes.transaction!==undefined) {
+    if (changes.removeTransaction===true) {
+      if (!entry.transaction) throw new AccountError('Não há senha de transações cadastrada.');
+      await secondFactor(db,entry,changes.old);
+      delete entry.transaction;
+    } else if (changes.transaction!==undefined) {
       if (entry.transaction) await secondFactor(db,entry,changes.old);
       validateNew(entry.username,changes.transaction);
       if (normalize(changes.transaction)===normalize(password))
