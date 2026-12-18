@@ -15,7 +15,8 @@ export const escrowAddress = (chain = 42220) => deployments[chain] || null;
 export const escrowActive = (chain = 42220) => !!escrowAddress(chain);
 // ZypayEscrowV2 (contestação com prazo e Receber PIX automático). Fica nulo até o Luan
 // publicar na rede principal pelo botão do app; até lá, as negociações seguem na v1.
-export const deploymentsV2 = Object.freeze({ 42220: null, 11142220: null });
+// ZypayEscrowV2 publicado pelo Luan em 18/12/2026 (tx 0x33f8c5772b7de078c9b95788a36fa0a48e61d35e77f7aefc4f34dc7f1f1f2987).
+export const deploymentsV2 = Object.freeze({ 42220: '0x5e2275efb4fa258f5c38344f6bfa981f1300afae', 11142220: null });
 export const escrowV2Address = (chain = 42220) => deploymentsV2[chain] || null;
 export const disputeWindow = 72 * 3600; // 72 h para resolver a contestação (decisão do Luan)
 export const isV2 = contract => !!contract && Object.values(deploymentsV2).includes(String(contract).toLowerCase());
