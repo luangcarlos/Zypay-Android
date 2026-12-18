@@ -43,6 +43,8 @@ O GitHub Actions (`.github/workflows/android.yml`) valida o Gradle Wrapper, roda
 
 ## Atualizações
 
+**Aviso no aplicativo.** Ao abrir e a cada 6 horas de uso, o APK consulta a API pública do GitHub Releases deste repositório. Se houver um `Zypay.apk` com código de versão maior que o instalado, mostra a barra "Nova versão do Zypay disponível" com o botão Atualizar, que abre o download do APK no navegador; o Android instala por cima e mantém os dados. O código de versão vem do rótulo do arquivo no release (`Zypay 1.0.N`), que o CI grava ao publicar com `N = 1000 + número da execução`. Só são aceitos endereços `https://github.com/luangcarlos/Zypay-Android/releases/download/…/Zypay.apk`. A barra não aparece com o aplicativo bloqueado.
+
 Para atualizar em conjunto, mantenha o projeto web na pasta irmã `../app`. Execute `node tools/sync.mjs` naquela pasta. O conteúdo de `web/` é derivado da distribuição assinada. Não edite suas cópias manualmente. Para mudanças nativas adicionais incremente o código de versão com `-PzyVersion=N`. A versão da rede está no SHA-256 de `web/p2p/release.json`.
 
 O teste `node tests/android.mjs` do projeto web utiliza os arquivos compilados do APK em um perfil temporário do Chrome e um PHP local. Ele cobre a aplicação React e a comunicação entre clientes. Valide também em aparelho físico a instalação, o armazenamento seguro, a câmera, a leitura e gravação NFC e a recuperação por arquivo.

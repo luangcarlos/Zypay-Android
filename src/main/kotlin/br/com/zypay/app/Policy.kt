@@ -71,6 +71,33 @@ object Policy {
         }
     }
 
+    // Aviso de versão nova do APK publicada pelo CI no GitHub Releases. O CI grava o código de versão no
+    // rótulo do arquivo ("Zypay 1.0.N"), então uma única consulta à API basta para comparar.
+    const val UPDATE_API = "https://api.github.com/repos/luangcarlos/Zypay-Android/releases?per_page=20"
+    const val UPDATE_EVERY_MS = 6 * 60 * 60 * 1000L
+    const val UPDATE_MAX_BYTES = 1_048_576
+    private val UPDATE_LABEL = Regex("""Zypay 1\.0\.(\d{1,9})""")
+    private val UPDATE_URL =
+        Regex("""https://github\.com/luangcarlos/Zypay-Android/releases/download/(teste-[a-f0-9]{12}|v\d{1,4}(\.\d{1,4}){0,3})/Zypay\.apk""")
+
+    fun updateVersion(label: String?): Int? = label?.let { UPDATE_LABEL.matchEntire(it.trim()) }?.groupValues?.get(1)?.toIntOrNull()
+
+    fun updateUrl(url: String?): Boolean = url != null && UPDATE_URL.matches(url)
+
+    data class Release(val draft: Boolean, val name: String?, val label: String?, val url: String?)
+    data class Update(val version: Int, val url: String)
+
+    // Escolhe o APK publicado de maior código de versão, se for mais novo que o instalado. Rascunhos,
+    // arquivos com outro nome, rótulo fora do formato ou endereço fora do repositório são ignorados.
+    fun pickUpdate(releases: List<Release>, installed: Long): Update? = releases
+        .filter { !it.draft && it.name == "Zypay.apk" && updateUrl(it.url) }
+        .mapNotNull { r -> updateVersion(r.label)?.let { Update(it, r.url!!) } }
+        .maxByOrNull { it.version }
+        ?.takeIf { it.version > installed }
+
+    fun updateDue(lastCheck: Long, now: Long, every: Long = UPDATE_EVERY_MS) =
+        lastCheck == 0L || now < lastCheck || now - lastCheck >= every
+
     fun backupSize(data: String): Long? = data.toLongOrNull()?.takeIf { it in 64L..(65L * 1024 * 1024) }
 
     fun backupHeader(bytes: ByteArray) =
