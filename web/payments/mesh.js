@@ -40,7 +40,8 @@ const reasons = Object.freeze([
   'Versão anterior ou incompatível com o histórico certificado neste dispositivo.',
   'Mantenha os dois aplicativos abertos e conectados.',
   'Falha já registrada ou negociação indisponível.',
-  'A negociação está bloqueada.']);
+  'A negociação está bloqueada.',
+  'Muitas cobranças pendentes para este contato. Tente mais tarde.']);
 const refused = 'A outra parte não confirmou os dados ou o saldo da operação.';
 export class Mesh {
   constructor(engine) {
@@ -92,6 +93,14 @@ export class Mesh {
     const state=net.getState();
     for (const node of state.onlinePeers)
       if (node!==except) this.share(node,body,state.assisted.includes(node));
+  }
+  // Convites de "Transferir para um contato": no máximo 10 por minuto.
+  askBudget() {
+    const now=Date.now();
+    this.asks=(this.asks||[]).filter(t=>t>now-60000);
+    if (this.asks.length>=10) return false;
+    this.asks.push(now);
+    return true;
   }
   offers() {
     return Array.from(this.list.values(), r=>r.data).filter(d=>!d.closed && d.expires > Date.now() &&
@@ -159,7 +168,7 @@ export class Mesh {
     check(peer(node) && node !== this.e.me && (!this.e.blocked.has(node) || settling),'Destino inválido ou bloqueado.');
     preferPeer(node);
     if (!connected(node)) {
-      net.send(node,{protocol,action:'invite',ref}).catch(()=>{});
+      net.send(node,{protocol,action:'invite',ref,...(action==='askInvoice'?{ask:1}:{})}).catch(()=>{});
       for (let i=0;i<120 && !connected(node) && this.e.active();i++) await pause(250);
     }
     check(this.e.active() && connected(node),'Não foi possível confirmar uma sessão com o outro dispositivo.');
@@ -216,7 +225,7 @@ export class Mesh {
       if (e.blocked.has(from) && e.order(p.ref)?.peer!==from) return;
       if (uuid(p.ref) && (e.state.offers.some(o=>o.id===p.ref && !o.closed && o.expires>Date.now()) ||
           e.state.orders.some(o=>o.id===p.ref && !o.done && (o.peer===from || !o.peer && o.expires>Date.now())) ||
-          e.testnet?.knows(p.ref) || e.escrow?.knows(p.ref)))
+          e.testnet?.knows(p.ref) || e.escrow?.knows(p.ref) || p.ask===1 && e.unlocked() && this.askBudget()))
         preferPeer(from);
       return;
     }
@@ -262,6 +271,8 @@ export class Mesh {
       if (!e.testnet?.owns(p.body)) return;
     } else if (typeof p.action==='string' && p.action.startsWith('es')) {
       if (!e.escrow?.owns(p.body,p.action)) return;
+    } else if (p.action==='askInvoice') {
+      if (!e.unlocked()) return;
     } else if (p.action==='open' && p.body.kind!=='zypay') {
       if (!e.state.offers.some(o=>o.id===p.body.offer)) return;
     } else if (!e.order(p.body.id)) return;

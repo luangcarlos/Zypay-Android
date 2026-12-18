@@ -29,7 +29,16 @@ export function convert(cents, price) {
 export function candidates(offers, side, cents, blocked, now = Date.now()) {
   return offers.filter(o => o.side === side && o.expires > now && !blocked.has(o.node) &&
       valid(o.qty) && valid(o.price) && BigInt(o.qty) * BigInt(o.price) >= BigInt(cents) * 10000000000n)
-    .sort((a,b) => a.price - b.price || a.id.localeCompare(b.id));
+    // Primeiro a oferta mais vantajosa para o cliente: no Receber PIX o mediador vende USDC
+    // (menor preço de venda); no Pagar PIX o mediador compra USDC (maior preço de compra).
+    .sort((a,b) => (side === 'Compra' ? b.price - a.price : a.price - b.price) || a.id.localeCompare(b.id));
+}
+// Faixa de preço justo em relação à cotação externa. Oferta de compra muito abaixo ou de
+// venda muito acima dela é ignorada: protege o cliente de oferta-armadilha quando é a única.
+export const priceBand = 0.25;
+export function fairOffer(o, ref) {
+  if (!valid(ref)) return true;
+  return o.side === 'Compra' ? o.price >= ref * (1 - priceBand) : o.price <= ref * (1 + priceBand);
 }
 
 // Liquidez do mercado: maior valor em centavos que uma única oferta consegue atender

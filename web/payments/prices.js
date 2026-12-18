@@ -50,6 +50,14 @@ export async function exchange(engine) {
   const result=await loading;
   return marketPrice(engine)||result;
 }
+// Cotação externa (Coinbase e Mercado Bitcoin), independente das ofertas do Mercado.
+// Serve de referência de preço justo para escolher o mediador.
+export async function reference() {
+  if (cache && Math.abs(Date.now()-cache.at)<300000) return cache;
+  loading??=external().finally(()=>{loading=null;});
+  return loading;
+}
+export const referenceNow=()=>cache && Math.abs(Date.now()-cache.at)<600000 ? cache : null;
 export const centsFor=(amount,price)=>Number((BigInt(amount)*BigInt(price)+5000000000n)/10000000000n);
 export function paired(amount,price) {
   if (price || !amount) return brl(centsFor(amount,price||0))+' · '+usdc(amount);
