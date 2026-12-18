@@ -75,7 +75,7 @@ async function lookup(e,key,expected) {
   return {id,prior,order};
 }
 export async function dispatch(e,{action,params:p,key},stillActive) {
-  check(e.unlocked() && stillActive(),'Desbloqueie a conta para usar a API.');
+  check((e.userUnlocked||e.unlocked)() && stillActive(),'Desbloqueie a conta para usar a API.');
   check(p && typeof p==='object' && !Array.isArray(p));
   if (action==='cotacao') return exchange(e);
   if (action==='saldo') {
@@ -131,13 +131,13 @@ export async function dispatch(e,{action,params:p,key},stillActive) {
     const inv=parseInvoice(p.codigo);
     check(inv.cents && inv.cents===p.centavos,'Confirme o valor exato da cobrança em centavos.');
   }
-  check(stillActive() && e.unlocked());
+  check(stillActive() && (e.userUnlocked||e.unlocked)());
   // Reservar antes de conversar com o par. Falhas ambíguas nunca iniciam outra negociação.
   e.state.apiRequests??={};
   e.state.apiRequests[id]={at:Date.now(),digest:fingerprint,status:'iniciada'};
   await e.save();
   try {
-    check(stillActive() && e.unlocked());
+    check(stillActive() && (e.userUnlocked||e.unlocked)());
     const o=pix?await e.swap(pay?'payPix':'receivePix',p.centavos,p.codigo||'',false,id):
       pay?await e.payInvoice(p.codigo,id):await invoiceBRL(e,p.centavos,id);
     return transaction(o);
@@ -168,12 +168,12 @@ export function listenApi(engine,notice) {
   }
   // Cada bootstrap confiável é consultado à parte: um fora do ar não atrasa os outros.
   function tick() {
-    if (closed || !engine.unlocked()) return;
+    if (closed || !(engine.userUnlocked||engine.unlocked)()) return;
     for (const c of transports) if (!busy.has(c)) poll(c);
   }
   async function poll(c) {
     busy.add(c);
-    const active=()=>!closed && transports.includes(c) && engine.unlocked();
+    const active=()=>!closed && transports.includes(c) && (engine.userUnlocked||engine.unlocked)();
     try {
       const item=await c.post('poll');
       if (!item || !active()) return;

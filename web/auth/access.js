@@ -34,7 +34,10 @@ async function run(form, error, operation) {
   }
 }
 
-export function createAccess(ico, onEnter, onExit, onUpdate) {
+// keep(): chamado quando a sessão expira sozinha (10 min parado ou 8 h). Se devolver true, a tela
+// volta ao login, mas a carteira continua destravada em memória para o motor seguir com as
+// ofertas publicadas e as negociações em andamento em segundo plano (pedido do Luan, 18/12).
+export function createAccess(ico, onEnter, onExit, onUpdate, keep = () => false) {
   let current = null, started = 0, last = 0, timer, lockedAccount;
   const channel = typeof BroadcastChannel === 'function'
     ? new BroadcastChannel('zy2-auth:' + new URL('../', import.meta.url).pathname.toLowerCase()) : null;
@@ -85,6 +88,8 @@ export function createAccess(ico, onEnter, onExit, onUpdate) {
   const tokenField='<label for="smsCode">Código recebido por SMS</label><input id="smsCode" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required>';
   function enter(form,account) {
     if (!form.isConnected || current) return;
+    // Outra conta entrando no lugar da que ficou em segundo plano: a carteira antiga sai da memória.
+    if (lockedAccount && lockedAccount!==account.id) forgetSession(lockedAccount);
     lockedAccount=null;
     current=account;
     started=last=Date.now();
@@ -295,11 +300,13 @@ export function createAccess(ico, onEnter, onExit, onUpdate) {
   }
 
   function end(message = '', automaticLock = false) {
-    forgetSession(current?.id);
+    let background = false;
+    if (automaticLock) { try { background = !!keep(); } catch {} }
+    if (!background) forgetSession(current?.id);
     lockedAccount = automaticLock ? current.id : null;
     current = null;
     clearTimeout(timer);
-    onExit(automaticLock);
+    onExit(automaticLock, background);
     show('login', message);
   }
 

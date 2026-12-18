@@ -2681,6 +2681,15 @@ button:active:not(:disabled):not(.eye) {
 #zyProcessing .zy-logs textarea {
   font: 12px/1.4 ui-monospace, monospace;
 }
+/* "Ver logs" na tela da ordem: última falha passageira do motor. */
+.order-logs {
+  margin-top: 12px;
+}
+.order-logs textarea {
+  width: 100%;
+  margin-top: 8px;
+  font: 12px/1.4 ui-monospace, monospace;
+}
 #zyProcessing .zy-close {
   margin-top: 16px;
 }

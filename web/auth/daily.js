@@ -20,3 +20,4 @@ export function recordSpend(id,agreement,now=Date.now()) {
   spent.set(id,rows);
 }
 export const dailyMessage='Limite diário de transferências sem senha atingido. Confirme com a senha da conta.';
+export const highMessage='Para valores acima de R$ 50, confirme com a senha da conta.';

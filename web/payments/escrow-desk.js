@@ -99,7 +99,9 @@ export class EscrowDesk {
   // Conta com senha de transações e app reaberto: sem a senha confirmada, as etapas que precisam
   // de assinatura (marcar pago, liberar, resgatar, cancelar) ficam paradas. A tela pede a senha.
   needsSecret() {
-    return !!(this.e.account.protected && !this.e.mediationSecret?.() && this.list.some(t => t.trade && !t.done && !t.failed));
+    // Sem senha de transações, só as negociações acima de R$ 50 precisam da senha da conta.
+    return !!(!this.e.mediationSecret?.() && this.list.some(t => t.trade && !t.done && !t.failed &&
+      !this.secrets.get(t.trade) && (this.e.account.protected || t.cents > 5000)));
   }
   // Cancelamento pedido pelo usuário: o que dá para fazer agora sem mudar o contrato.
   // Devolve null quando não há cancelamento possível nesta etapa.
@@ -527,7 +529,7 @@ export class EscrowDesk {
     }
     const o = e.state.offers.find(x => x.id === r.offer && x.escrow === 1 && !x.closed && x.expires > this.now());
     check(o && o.price === r.price && o.side === (sell ? 'Venda' : 'Compra'), 'Cobrança expirada ou já usada.');
-    check(r.cents <= 5000 || e.account.protected, 'Oferta sem autorização de valor elevado.');
+    check(r.cents <= 5000 || e.account.protected || e.mediationSecret?.(), 'Oferta sem autorização de valor elevado.');
     // Regra do Luan (18/12): comissão e gás são de quem usa o Zypay. O mediador só aceita clientes
     // que combinam essa regra (payer: 1); app antigo ou adulterado sem ela é recusado.
     check(r.payer === 1, 'Atualize o Zypay: no PIX, a comissão e o gás agora são pagos por quem usa o app.');
