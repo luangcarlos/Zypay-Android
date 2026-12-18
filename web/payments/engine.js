@@ -15,7 +15,7 @@ import { liquid, owed, pendingCost, shortage, counterpart } from './liquidity.js
 import { Testnet } from './testnet.js';
 import { escrowActive } from './escrow.js';
 import { mainnetChain } from './escrow-chain.js';
-import { EscrowDesk, isEscrowAction, escrowStatus } from './escrow-desk.js';
+import { EscrowDesk, isEscrowAction, escrowStatus, manualApproval } from './escrow-desk.js';
 import { address, check, candidates, convert, digest, fee, valid, uuid, pixCode, parseInvoice, invoiceCode,commissionAddress, capacity, liquidityShortage, fairOffer, peer } from './rules.js';
 
 const life = 900000;
@@ -44,6 +44,8 @@ export function status(o) {
   if (o.failed) return o.error;
   if (o.needsSigner) return 'Confirme a senha para assinar as próximas etapas desta ordem.';
   if (o.queuedPix) return 'PIX autorizado. Aguardando a finalização dos blocos na Celo.';
+  if (o.authorize && !o.end) return o.authorize==='asaas' ? 'A instituição pede aprovação manual deste PIX. Aprove no app ou painel do Asaas (Token SMS ou APP).' :
+    'A instituição pede aprovação manual deste PIX. Aprove no painel da Woovi.';
   if (o.paying && !o.payout) return 'PIX sem resposta. Confira o extrato da instituição antes de qualquer ação.';
   if (o.payout && !o.end) return 'Aguardando confirmação do PIX pela instituição';
   if (o.readyPix && !o.end) return 'USDC recebido. O PIX só será enviado após a finalização na Celo.';
@@ -868,6 +870,7 @@ export class Engine {
         await this.save();
         await verifyPermit();
       });
+      o.approvedAt = now();
     } finally {this.payouts.delete(o.id);}
     await this.save();
     await this.settle(o);
@@ -972,10 +975,16 @@ export class Engine {
     if (o.readyPix && !o.end && (o.payout || o.paying)) {
       const p = await bank(this.account.id,o.binding);
       const ref = o.payout || (p.id==='woovi' && o.id);
-      const end = ref && await p.paid(ref,d.cents,o.code);
+      const info = {};
+      const end = ref && await p.paid(ref,d.cents,o.code,info);
       if (end) {
+        delete o.authorize;
         this.checkPixReceipt(o,end);
         o.end = end;
+        await this.save();
+      } else if (manualApproval(o,info,now()) !== !!o.authorize) {
+        if (o.authorize) delete o.authorize;
+        else o.authorize = info.awaiting;
         await this.save();
       }
       return;

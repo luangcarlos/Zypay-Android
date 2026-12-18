@@ -982,7 +982,7 @@ function balanceVisual() {
 // cifrado no IndexedDB da conta); continua visível só até sair da tela ou
 // tocar em "Apagar notificações". Ordens em andamento ficam em "Em andamento".
 const NOTES_MAX = 2000;
-const noteId = t => t[5]?.id && (t[4] === 'expired' || t[4] === 'dispute' || t[4] === 'paid' ? t[5].id + ':' + t[4] : t[5].id);
+const noteId = t => t[5]?.id && (t[4] === 'expired' || t[4] === 'dispute' || t[4] === 'paid' || t[4] === 'authorize' ? t[5].id + ':' + t[4] : t[5].id);
 function noteList() {
   if (!notesCleared || notesOwner !== access.account?.id) return [];
   return [...movements.filter(t => t[4] !== 'pending'), ...payments.expiredNotes(), ...payments.disputeNotes()]
@@ -1060,6 +1060,9 @@ function notesAlert() {
   const paid = noteList().filter(t => t[4] === 'paid' && !notesToasted.has(noteId(t)));
   for (const t of paid) notesToasted.add(noteId(t));
   if (paid.length) toastVisual('O mediador informou o PIX pago. Confira com quem recebeu em Notificações.', false);
+  const authorize = noteList().filter(t => t[4] === 'authorize' && !notesToasted.has(noteId(t)));
+  for (const t of authorize) notesToasted.add(noteId(t));
+  if (authorize.length) toastVisual('A instituição pede aprovação manual de um PIX. Aprove no Asaas ou na Woovi. Veja em Notificações.', false);
   if (recent.length) toastVisual(recent.length > 1 ? recent.length + ' negociações concluídas no Mercado.' : 'Negociação concluída no Mercado: ' + noteSummary(recent[0]) + '.');
 }
 const noteSummary = t => t[0].split(' · ')[0] + ', ' + t[2].replace(' · ', ' / ');

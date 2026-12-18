@@ -393,7 +393,12 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       // Pagar PIX: o mediador informou o PIX pago. O cliente confere com quem recebeu e libera ou contesta.
       .concat((engine.state.escrows||[]).filter(t=>!t.done && !t.failed && t.role==='client' && t.kind==='payPix' && t.chain?.state===State.Paid).map(t=>
         [kindName(t)+' · O mediador informou o PIX pago','Confira com quem recebeu e libere ou conteste'+
-          (t.chain.releaseBy ? ' até '+when(t.chain.releaseBy*1000) : ''),paired(t.gross,t.price),true,'paid',t]));
+          (t.chain.releaseBy ? ' até '+when(t.chain.releaseBy*1000) : ''),paired(t.gross,t.price),true,'paid',t]))
+      // Mediador: a instituição segura o PIX até a aprovação manual (evento crítico do Asaas ou
+      // aprovação pendente na Woovi). Uma notificação por negociação, com o prazo do escrow.
+      .concat((engine.state.escrows||[]).filter(t=>!t.done && !t.failed && t.role==='mediator' && t.authorize && !t.end).map(t=>
+        [kindName(t)+' · Aprove o PIX na instituição','A instituição pede aprovação manual'+
+          (t.chain?.payBy ? '. Prazo até '+when(t.chain.payBy*1000) : ''),paired(t.gross,t.price),false,'authorize',t]));
   }
   function expiredNotes() {
     if (!engine) return [];

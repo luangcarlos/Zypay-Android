@@ -151,16 +151,23 @@ export async function bank(owner, expected) {
       check(typeof payment.id === 'string' && payment.id.length > 0,unavailable);
       return payment.id;
     },
-    async paid(ref,cents,code) {
+    // info (opcional) recebe awaiting quando a instituição segura o PIX à espera de uma
+    // aprovação manual da conta. Asaas: status AWAITING_CRITICAL_ACTION_AUTHORIZATION
+    // (evento crítico, autorizado só com Token SMS/APP no painel ou app do Asaas; a API
+    // pública não tem rota para aprovar). Woovi: o pagamento continua CREATED depois do
+    // payment/approve (aprovação pendente no painel); a ordem decide após quanto tempo avisar.
+    async paid(ref,cents,code,info) {
       if (w) {
         const {payment,transaction} = await call('payment/'+encodeURIComponent(ref));
-        if (payment?.correlationID === ref && payment.value === cents &&
-          (!payment.qrCode || payment.qrCode===code) && (!payment.type || payment.type==='QR_CODE') &&
-          payment.status === 'CONFIRMED' && transaction?.value === cents) return transaction.endToEndId;
+        const same = payment?.correlationID === ref && payment.value === cents &&
+          (!payment.qrCode || payment.qrCode===code) && (!payment.type || payment.type==='QR_CODE');
+        if (same && payment.status === 'CONFIRMED' && transaction?.value === cents) return transaction.endToEndId;
+        if (info && same && payment.status === 'CREATED') info.awaiting = 'woovi';
       } else {
         const tx = await api('payment',{ref});
-        if (tx.id === ref && exactCents(tx.value,true) === cents && tx.status === 'DONE')
-          return tx.endToEndIdentifier || tx.endToEndId;
+        const same = tx.id === ref && exactCents(tx.value,true) === cents;
+        if (same && tx.status === 'DONE') return tx.endToEndIdentifier || tx.endToEndId;
+        if (info && same && tx.status === 'AWAITING_CRITICAL_ACTION_AUTHORIZATION') info.awaiting = 'asaas';
       }
     }
   };

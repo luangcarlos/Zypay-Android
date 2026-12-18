@@ -103,7 +103,8 @@ export const STATES = {
   cancelled: { label: 'Cancelado', icon: 'ban' },
   reversed: { label: 'Estornado', icon: 'undo' },
   dispute: { label: 'Em contestação', icon: 'clock' },
-  paid: { label: 'PIX informado como pago', icon: 'clock' }
+  paid: { label: 'PIX informado como pago', icon: 'clock' },
+  authorize: { label: 'Aguardando sua aprovação na instituição', icon: 'clock' }
 };
 export const stateKey = key => (Object.hasOwn(STATES, key) ? key : 'done');
 export function stateBadge(key) {
