@@ -3,9 +3,7 @@
   ZYPAY · PÁGINA ÚNICA DO APLICATIVO (web, PWA e Android usam esta mesma página)
   Estrutura:
     1. Cabeçalho do documento: segurança (CSP), ícones e manifesto do PWA
-    2. Folha de estilo única (dentro de 
-<!-- ===== 2. FOLHA DE ESTILO ÚNICA ===== -->
-<style>, organizada em camadas comentadas)
+    2. Folha de estilo única (bloco style, organizado em camadas comentadas)
     3. Corpo: cabeçalho com logotipos, área das telas (#screen), rodapé e o script
   As telas são montadas pelo JavaScript dentro de #screen (main.js, payments/ui.js).
   Componentes, estados e textos padrão: pwa/kit.js. Guia: GUIA-INTERFACE.md.
