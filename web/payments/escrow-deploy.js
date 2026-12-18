@@ -10,7 +10,7 @@ import { token, balance, reserve } from './celo.js';
 import { check } from './rules.js';
 import { escrowBytecode } from './escrow-bytecode.js';
 
-export const deployerNode = 'bf5a9049d3adc8e45ae8e9125421412fb249c105da9819fd66927381b7250398';
+export const deployerNode = '5727c3804ef1171222c14c073b5428dc7d88858e05a01dd8be0ad66465b8d853';
 const adapter = '0x2f25deb3848c207fc8e0c34035b3ba7fc157602b';
 const num = n => { if (n === 0n) return new Uint8Array(); const s = n.toString(16); return hexToBytes(s.length % 2 ? '0' + s : s); };
 const join = parts => Uint8Array.from(parts.flatMap(p => Array.from(p)));
