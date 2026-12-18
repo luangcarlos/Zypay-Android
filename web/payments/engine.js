@@ -51,7 +51,7 @@ export function status(o) {
   if (o.fraud) return o.error;
   if (o.txs && (o.plan ? o.plan.limits.length===3 : o.kind!=='zypay') && !o.probeAck) return 'Aguardando confirmação do teste de 0,000001 USDC pelos dois nós';
   if (o.txs && !o.txs.at(-1).sent) return 'Envio em andamento. Comissão ainda não confirmada.';
-  if (o.confirmed && o.kind==='payPix') return 'USDC confirmado. Aguardando o PIX e o recibo do mediador.';
+  if (o.confirmed && o.kind==='payPix') return 'Em andamento';
   if (o.hashes) return 'Aguardando a confirmação na Celo e as duas assinaturas';
   if (o.credit) return 'PIX recebido. Autorize o envio de USDC.';
   if (old(o)) return 'Prazo encerrado. Confira o extrato antes de gerar outra cobrança.';
