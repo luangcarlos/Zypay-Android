@@ -288,9 +288,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     add('Carteira de destino',to);
     add('Valor em USDC',gross ? usdc(gross) : '');
     const k=esc0 ? tradeTerms(o) : null;
-    if (entry?.[6]) add('Taxas cobradas',entry[6]);
-    else if (esc0 && o.payer) add('Taxas cobradas','Nenhuma nesta carteira (comissão e gás pagos por quem usou o Zypay)');
-    else if (gross) add('Taxas cobradas','Nenhuma nesta carteira (comissão de 0,5% de '+usdc(fee(gross))+' paga pela outra parte)');
+    // Pedido do Luan (18/12): só o que esta carteira pagou; sem cobrança, R$ 0,00 (nada da outra parte).
+    add('Taxas cobradas',entry?.[6] || brl(0));
     if (esc0 && o.payer && o.role==='client') { add('Comissão de 0,5%',paired(k.fee,rate)); add('Gás',paired(k.gas,rate)); }
     if (!esc0 && o.cost) add('Gás',rate ? paired(o.cost,rate) : usdc(o.cost));
     add('Valor por unidade USDC',rate ? price(rate) : '');
@@ -300,10 +299,12 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     hashes.forEach((h,i)=>add(hashes.length>1 ? 'Transação na Celo '+(i+1) : 'Transação na Celo',typeof h==='string' ? h : h?.hash));
     if (o.peer) add('Nó da outra parte',o.peer);
     add('Moeda e rede','USDC · Celo (42220)');
-    lines.push('# Contrato');
-    // Sem contrato envolvido, a linha fica em branco.
-    lines.push(['Contrato',esc0 ? String(o.contract||o.chainEscrow||escrowAddress()||'') : '']);
-    if (esc0) add('Caução do mediador',usdc(o.chain?.bond||minBond(o.gross)));
+    // Cartão Contrato só quando há escrow (pedido do Luan, 18/12: sem contrato, o cartão não aparece).
+    if (esc0) {
+      lines.push('# Contrato');
+      add('Contrato',String(o.contract||o.chainEscrow||escrowAddress()||''));
+      add('Caução do mediador',usdc(o.chain?.bond||minBond(o.gross)));
+    }
     return {title:kindName(o),amount:entry?.[2]||'',lines};
   }
   async function shareReceipt(id) {
