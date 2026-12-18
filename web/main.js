@@ -1,3 +1,26 @@
+// =============================================================================
+// ZYPAY · TELAS DA CONTA (main.js)
+// Monta as telas dentro de #screen (index.php) e liga os botões às ações.
+//
+// Seções deste arquivo (procure pelo título):
+//   TEMA ............................ claro/escuro
+//   CONTA E PAGAMENTOS .............. entrada na conta e ligação com payments/ui.js
+//   INÍCIO E MOVIMENTAÇÕES .......... saldo, últimas movimentações, Pagar/Receber
+//   NAVEGAÇÃO E MENU ................ renderPage, gaveta e sair
+//   TRANSFERÊNCIAS .................. Pagar com Zypay/PIX, NFC, QR Code e código
+//   MERCADO ......................... ofertas de compra e venda
+//   CONTA ........................... nome de usuário e senha
+//   EXTRATO ......................... paginação e filtros
+//   CONFIGURAÇÕES ................... backup, carteira, integrações, API e P2P
+//   FEEDBACK ........................ aviso flutuante (toast) e janela de confirmação
+//   COMPROVANTE ..................... extrato em cartões, copiar e PDF
+//   NOTIFICAÇÕES .................... lista, lidas/apagadas e avisos na tela
+//   CARTEIRA ........................ revelar, remover e importar carteira externa
+//   AÇÕES E FORMULÁRIOS ............. tabelas actionsByName e forms
+//
+// Componentes, estados, ícones e textos padrão vêm de pwa/kit.js.
+// Regras de interface: GUIA-INTERFACE.md.
+// =============================================================================
 import './p2p/page.js';
 import {android} from './p2p/config.js';
 import {browserMode,installApp,startPWA} from './pwa/install.js';
@@ -16,6 +39,9 @@ import { paymentUI, detector } from './payments/ui.js';
 import { externalKey, sweepQuote, signSweep, sweepReceipt, publish } from './payments/celo.js';
 import { addressOf } from './auth/wallet.js';
 import { usdc } from './payments/rules.js';
+import { icon, esc, isHex, line, emptyState, stateKey, stateBadge, feedback, backLink, flow, TEXT } from './pwa/kit.js';
+
+// ===== TEMA ==================================================================
 let theme = 'light';
 try {
   theme = localStorage.getItem('zypay-theme') || 'light';
@@ -39,32 +65,15 @@ function toggleTheme() {
   apply();
 }
 const $ = id => document.getElementById(id);
+
+// ===== CONTA E PAGAMENTOS ====================================================
 const access = createAccess(ico, enterAccount, leaveAccount, () => {
   payments.end();
   payments.start();
 });
 const { field, rules } = access;
-const paths = {
-  install: '<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M12 6v9m-4-4 4 4 4-4m-5 8h2"/>',
-  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
-  home: '<path d="m3 10 9-7 9 7v10h-6v-6H9v6H3z"/>',
-  transfer: '<path d="M3 7h17l-4-4m4 4-4 4M21 17H4l4-4m-4 4 4 4"/>',
-  market: '<path d="M3 3v18h18M6 15l5-5 4 3 6-8"/>',
-  up: '<path d="M6 18 18 6M6 6h12v12"/>',
-  down: '<path d="M18 6 6 18M6 6v12h12"/>',
-  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
-  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1"/>',
-  settings:
-    '<circle cx="12" cy="12" r="4"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M5 19l3-3m8-8 3-3"/>',
-  moon: '<path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/>',
-  exit: '<path d="M10 4H4v16h6m4-12 4 4-4 4m-5-4h12"/>',
-  close: '<path d="m6 6 12 12M18 6 6 18"/>'
-};
-paths.copy =
-  '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>';
-function ico(n) {
-  return `<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[n] || paths.circle}</svg>`;
-}
+// Ícones: um conjunto só, em pwa/kit.js.
+function ico(n) { return icon(n); }
 const movements = [];
 const payments = paymentUI({access,field,render:transferScreen,back:backTo,toast:toastVisual,ask:askVisual,movements,pagination:(...a)=>pagination(...a),
   refresh() {
@@ -87,9 +96,9 @@ function enterAccount() {
   navigate('Início');
   apply();
 }
-function listEmpty(icon, title, description) {
-  return `<div class="list-empty" role="status"><span class="bubble" aria-hidden="true">${ico(icon)}</span><strong>${title}</strong><small>${description}</small></div>`;
-}
+
+// ===== INÍCIO E MOVIMENTAÇÕES ================================================
+function listEmpty(name, title, description) { return emptyState(name, title, description); }
 function rows(items = movements.slice(0, 4)) {
   if (!items.length) return listEmpty('list', 'Nenhuma movimentação', 'Suas movimentações aparecerão aqui.');
   return items
@@ -102,6 +111,8 @@ function rows(items = movements.slice(0, 4)) {
 function actions() {
   return `<div class="actions"><button class="action" data-action="navigate|Pagar">${ico('up')}Pagar</button><button class="action" data-action="navigate|Receber">${ico('down')}Receber</button></div>`;
 }
+
+// ===== NAVEGAÇÃO E MENU ======================================================
 function renderPage(page) {
   unmountIntegrations();
   clearWallet();
@@ -195,39 +206,12 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeDrawer();
 });
 
+
+// ===== TRANSFERÊNCIAS ========================================================
 let transferTab = 'Pagar',
   method = 'Zypay',
   cameraStream = null,
   cameraEpoch = 0;
-Object.assign(paths, {
-  nfc: '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 16V8l8 8V8M12 8v4"/>',
-  qr: '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM21 14v7h-7"/>',
-  code: '<path d="m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18"/>',
-  // Símbolo do Pix (Manual de Uso da Marca do Banco Central, página 6) em contorno, no mesmo traço e cor dos demais ícones.
-  pix: '<path stroke-width="1.6" transform="translate(1.2 1.2) scale(.9)" d="M6.177 17.513C6.994 17.513 7.761 17.195 8.339 16.618L11.459 13.498C11.678 13.278 12.06 13.279 12.279 13.498L15.411 16.63C15.988 17.207 16.756 17.525 17.572 17.525L18.187 17.525L14.235 21.477C13.001 22.711 11 22.711 9.765 21.477L5.801 17.513ZM17.572 6.475C16.756 6.475 15.988 6.793 15.411 7.37L12.279 10.503C12.054 10.728 11.685 10.729 11.459 10.502L8.339 7.381C7.761 6.805 6.994 6.487 6.177 6.487L5.802 6.487L9.765 2.523C11 1.289 13.001 1.289 14.235 2.523L18.187 6.475ZM2.523 9.765L4.884 7.404L6.178 7.404C6.741 7.404 7.292 7.633 7.69 8.031L10.81 11.151C11.102 11.443 11.486 11.59 11.869 11.59C12.253 11.59 12.636 11.443 12.928 11.152L16.06 8.019C16.458 7.621 17.009 7.393 17.572 7.393L19.105 7.393L21.477 9.765C22.711 10.999 22.711 13.001 21.477 14.235L19.105 16.607L17.572 16.607C17.009 16.607 16.458 16.379 16.06 15.981L12.928 12.849C12.362 12.283 11.375 12.283 10.81 12.849L7.69 15.969C7.292 16.367 6.741 16.596 6.178 16.596L4.884 16.596L2.523 14.235C1.289 13.001 1.289 10.999 2.523 9.765Z"/>',
-  check: '<path d="m5 12 4 4L19 6"/>'
-});
-Object.assign(paths, {
-  home: '<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2z"/>',
-  transfer: '<path d="M4 7h16m-5-5 5 5-5 5M20 17H4m5-5-5 5 5 5"/>',
-  market: '<path d="M3 3v18h18M7 14l4-4 4 4 6-7m-5 0h5v5"/>',
-  user: '<circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/>',
-  list: '<path d="M5 3l3 2 4-2 4 2 3-2v18l-3-2-4 2-4-2-3 2zM9 9h6m-6 4h6m-6 4h4"/>',
-  settings:
-    '<path d="M10 3h4l1 3 3 1 3 3-2 2 2 2-3 3-3 1-1 3h-4l-1-3-3-1-3-3 2-2-2-2 3-3 3-1z"/><circle cx="12" cy="12" r="3"/>',
-  nfc: '<rect x="3" y="5" width="9" height="14" rx="2"/><path d="M6 16h3m7-8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>',
-  qr: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M7 7h3v3H7zM14 7h3v3h-3zM7 14h3v3H7zM14 14h3v3h-3z"/>',
-  code: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/>',
-  clipboard:
-    '<rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6m-6 4h6"/>',
-  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/>',
-  back: '<path d="m12 5-7 7 7 7M5 12h14"/>',
-  chevron: '<path d="m9 18 6-6-6-6"/>',
-  eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
-  eyeoff:
-    '<path d="m3 3 18 18M10 5a12 12 0 0 1 12 7 15 15 0 0 1-4 4M6 6a15 15 0 0 0-4 6s4 7 10 7a12 12 0 0 0 4-1"/>',
-  circle: '<circle cx="12" cy="12" r="8"/>'
-});
 function choice(icon, title, desc, action) {
   return `<button type="button" class="choice" data-action="${action}">${ico(icon)}<span><b>${title}</b><small>${desc}</small></span><span class="choice-arrow">${ico('chevron')}</span></button>`;
 }
@@ -260,9 +244,8 @@ function transferScreen(h) {
   content.classList.add('transfer-enter');
   window.scrollTo(0, 0);
 }
-function backTo(action) {
-  return `<button class="link back" data-action="${action}">${ico('back')} Voltar</button>`;
-}
+// Voltar e cartão da etapa: esqueleto único de fluxo (pwa/kit.js).
+function backTo(action) { return backLink(action); }
 function selectMethod(m) {
   method = m;
   if (m === 'PIX') {
@@ -270,25 +253,21 @@ function selectMethod(m) {
     return;
   }
   transferScreen(
-    backTo('selectTab|Pagar') +
-      `<section class="panel"><h2>Pagar com ${method}</h2><p>Escolha a forma de pagamento.</p>${choice('nfc', 'Pagar por aproximação', 'Leia uma etiqueta NFC', 'nfcPage')}${choice('transfer', 'Transferir', 'QR Code ou código de transferência', 'transferOptions')}</section>`
+    flow('selectTab|Pagar', `<h2>Pagar com ${method}</h2><p>Escolha a forma de pagamento.</p>${choice('nfc', 'Pagar por aproximação', 'Leia uma etiqueta NFC', 'nfcPage')}${choice('transfer', 'Transferir', 'QR Code ou código de transferência', 'transferOptions')}`)
   );
 }
 function nfcPage() {
-  transferScreen(backTo('backMethod') +
-    '<section class="panel"><h2>Pagar por aproximação</h2><p>Leia uma etiqueta NFC com o código Zypay.</p><button class="primary" data-action="enableNfc">Ler etiqueta NFC</button><button class="secondary" data-action="codePage">Digitar código</button><div id="payError" role="alert" class="error"></div></section>');
+  transferScreen(flow('backMethod', '<h2>Pagar por aproximação</h2><p>Leia uma etiqueta NFC com o código Zypay.</p><button class="primary" data-action="enableNfc">Ler etiqueta NFC</button><button class="secondary" data-action="codePage">Digitar código</button><div id="payError" role="alert" class="error"></div>'));
 }
 function transferOptions() {
   transferScreen(
-    backTo(method === 'PIX' ? 'selectTab|Pagar' : 'backMethod') +
-      `<section class="panel"><h2>${method === 'PIX' ? 'Pagar com PIX' : 'Transferir com Zypay'}</h2>${method==="PIX" ? payments.pixAvailability("payPix") : ""}<p>Escolha como deseja informar o destinatário.</p>${choice('qr', 'Ler QR Code', 'Utilize a câmera do dispositivo', 'qrPage')}${choice(method === 'PIX' ? 'clipboard' : 'code', method === 'PIX' ? 'PIX Copia e Cola' : 'Código de transferência', method === 'PIX' ? 'Cole o código do PIX' : 'Informe o código Zypay', 'codePage')}${method === 'PIX' ? '' : choice('user', 'Transferir para um contato', 'Informe o ID do usuário ou busque um contato', 'contactPage')}</section>`
+    flow(method === 'PIX' ? 'selectTab|Pagar' : 'backMethod', `<h2>${method === 'PIX' ? 'Pagar com PIX' : 'Transferir com Zypay'}</h2>${method==="PIX" ? payments.pixAvailability("payPix") : ""}<p>Escolha como deseja informar o destinatário.</p>${choice('qr', 'Ler QR Code', 'Utilize a câmera do dispositivo', 'qrPage')}${choice(method === 'PIX' ? 'clipboard' : 'code', method === 'PIX' ? 'PIX Copia e Cola' : 'Código de transferência', method === 'PIX' ? 'Cole o código do PIX' : 'Informe o código Zypay', 'codePage')}${method === 'PIX' ? '' : choice('user', 'Transferir para um contato', 'Informe o ID do usuário ou busque um contato', 'contactPage')}`)
   );
 }
 function codePage() {
   let pix = method === 'PIX';
   transferScreen(
-    backTo('transferOptions') +
-      `<section class="panel"><h2>${pix ? 'PIX Copia e Cola' : 'Código de transferência'}</h2><p>${pix ? 'Cole o código PIX para realizar o pagamento.' : 'Informe o código Zypay para realizar o pagamento.'}</p><form novalidate data-submit="reviewPayment"><label for="transferCode">${pix ? 'Código PIX Copia e Cola' : 'Código de transferência Zypay'}</label>${pix ? '<input id="transferCode" placeholder="Cole o código PIX" autocomplete="off" spellcheck="false">' : '<input id="transferCode" placeholder="Digite ou cole o código" autocomplete="off">'}<button class="primary">${pix ? 'Pagar' : 'Enviar'}</button></form><div id="payError" role="alert" class="error"></div></section>`
+    flow('transferOptions', `<h2>${pix ? 'PIX Copia e Cola' : 'Código de transferência'}</h2><p>${pix ? 'Cole o código PIX para realizar o pagamento.' : 'Informe o código Zypay para realizar o pagamento.'}</p><form novalidate data-submit="reviewPayment"><label for="transferCode">${pix ? 'Código PIX Copia e Cola' : 'Código de transferência Zypay'}</label>${pix ? '<input id="transferCode" placeholder="Cole o código PIX" autocomplete="off" spellcheck="false">' : '<input id="transferCode" placeholder="Digite ou cole o código" autocomplete="off">'}<button class="primary">${pix ? 'Pagar' : 'Enviar'}</button></form><div id="payError" role="alert" class="error"></div>`)
   );
 }
 function stopCamera() {
@@ -301,8 +280,7 @@ function stopCamera() {
 }
 async function qrPage() {
   transferScreen(
-    backTo('transferOptions') +
-      `<section class="panel"><h2>Ler QR Code</h2><p>Posicione o QR Code dentro da área indicada.</p><div class="camera"><video id="cameraVideo" autoplay playsinline muted></video><div class="scanframe"></div></div><p id="cameraStatus" role="status">Solicitando acesso à câmera…</p><div id="payError" role="alert" class="error"></div><button class="secondary" data-action="codePage">Digitar código</button></section>`
+    flow('transferOptions', `<h2>Ler QR Code</h2><p>Posicione o QR Code dentro da área indicada.</p><div class="camera"><video id="cameraVideo" autoplay playsinline muted></video><div class="scanframe"></div></div><p id="cameraStatus" role="status">Solicitando acesso à câmera…</p><div id="payError" role="alert" class="error"></div><button class="secondary" data-action="codePage">Digitar código</button>`)
   );
   let epoch = cameraEpoch;
   try {
@@ -343,6 +321,8 @@ async function qrPage() {
 
 window.addEventListener('pagehide', stopCamera);
 
+
+// ===== MERCADO ===============================================================
 let marketTab = 'Compra';
 let marketVisit = 0;
 async function checkMarket() {
@@ -395,12 +375,11 @@ function marketTotal() {
   $('payError').textContent = '';
 }
 
+
+// ===== CONTA =================================================================
 function accountRoot() {
   return `<div class="account-stack"><h2>Conta</h2><section class="panel account-panel"><div class="account-id"><span class="bubble">${ico('user')}</span><div><small>ID do usuário</small><strong id="accountNode">${window.ZypayP2P.getState().id||"…"}</strong></div></div></section><section class="panel account-panel"><form novalidate data-submit="saveAccountUser"><label for="accountUser" style="margin-top:0;font-size:15px;font-weight:650">Nome de usuário</label><input id="accountUser" autocomplete="username" autocapitalize="none" spellcheck="false" data-input="accountUserHint"><div class="hint" id="accountUserHint">${nameHint}</div>${field('renamePassword', 'Senha atual', 'Confirme sua senha', 'password')}<div class="error" id="accountUserError" role="alert"></div><button class="primary">Salvar nome de usuário</button><div class="hint ok" id="accountUserSuccess" role="status"></div></form></section><section class="panel account-panel">${choice('lock', 'Alterar senha', 'Defina uma nova senha', 'accountPassword')}</section></div>`;
 }
-Object.assign(paths, {
-  lock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>'
-});
 function accountUserHint() {
   $('accountUserError').textContent = '';
   $('accountUserSuccess').textContent = '';
@@ -416,8 +395,7 @@ function saveAccountUser() {
 }
 function accountPassword() {
   $('screen').innerHTML =
-    backTo('navigate|Conta') +
-    `<section class="panel account-panel"><h2>Alterar senha</h2><form novalidate data-submit="saveAccountPassword">${field('accountCurrent', 'Senha atual', 'Digite sua senha atual', 'password')}${field('accountNew', 'Nova senha', 'Digite a nova senha', 'password')}${rules()}${field('accountConfirm', 'Confirmar nova senha', 'Repita a nova senha', 'password')}<div id="accountPasswordError" class="error" role="alert"></div><button class="primary">Alterar senha</button></form></section>`;
+    flow('navigate|Conta', `<h2>Alterar senha</h2><form novalidate data-submit="saveAccountPassword">${field('accountCurrent', 'Senha atual', 'Digite sua senha atual', 'password')}${field('accountNew', 'Nova senha', 'Digite a nova senha', 'password')}${rules()}${field('accountConfirm', 'Confirmar nova senha', 'Repita a nova senha', 'password')}<div id="accountPasswordError" class="error" role="alert"></div><button class="primary">Alterar senha</button></form>`, 'account-panel');
   $('accountNew').oninput = () => {
     $('accountPasswordError').textContent = '';
     access.showRules();
@@ -434,6 +412,8 @@ function accountPasswordResult(ok) {
   window.scrollTo(0, 0);
 }
 
+
+// ===== EXTRATO ===============================================================
 let statementPage = 0;
 function pagination(page, count, size, handler) {
   const pages = Math.ceil(count / size);
@@ -450,6 +430,8 @@ function statementGo(p) {
   if (el) el.outerHTML = statementBody();
 }
 
+
+// ===== CONFIGURAÇÕES =========================================================
 let settingsTab = 'Backup';
 const settingsTabs = ['Backup', 'Carteira', 'Integrações', 'API', 'P2P'];
 function settingsRoot() {
@@ -464,11 +446,7 @@ function importPanel(){
   return `<section class="panel settings-panel backup-panel"><h3>Importar backup</h3><p>Selecione o arquivo de backup do Zypay.</p><form novalidate data-submit="backupImport"><label for="backupFile">Arquivo de backup</label><div class="backup-file-picker"><input id="backupFile" type="file" accept=".zypay,.json,application/json" data-change="backup"><span class="backup-file-action" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6m-3-3h6"/></svg>Escolher arquivo</span><span id="backupFileName" class="backup-file-name" aria-live="polite">Nenhum arquivo selecionado</span></div>${field('backupImportPassword','Senha do backup','Digite a senha do arquivo','password')}${field('originalLogin','Senha da conta no dia do backup','Confirme a senha de acesso','password')}<p class="hint">Use apenas uma cópia sua. A restauração preserva contas existentes. Não use o mesmo nó em dois dispositivos.</p><button class="primary" type="submit">Importar backup</button><div id="backupImportStatus" class="hint" role="status"></div></form></section>`;
 }
 function backupStatus(id, msg, ok) {
-  const el = $(id);
-  if (el) {
-    el.className = ok ? 'hint ok' : 'error';
-    el.textContent = msg;
-  }
+  feedback($(id), msg, ok);
 }
 async function backupKey(password, salt) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, [
@@ -758,13 +736,6 @@ function p2pBody() {
   return `<div class="p2p-stack"><section class="panel settings-panel"><h3>Rede P2P</h3><div class="p2p-status"><span id="p2pDot" class="p2p-dot"></span><span id="p2pState">Bootstrap desconectado</span></div><div class="p2p-metrics"><div class="p2p-metric"><small>Endereços bootstrap encontrados</small><strong id="p2pBoot">0</strong></div><div class="p2p-metric"><small>Nós registrados</small><strong id="p2pRegistered">0</strong></div><div class="p2p-metric"><small>Nós conectados</small><strong id="p2pConnected">0</strong></div></div><small id="p2pAvailability" class="settings-note" aria-live="polite"></small><label for="p2pHost">Endereço do bootstrap padrão</label><input id="p2pHost" type="url" placeholder="https://bootstrap.exemplo.com/p2p/bootstrap.php" data-input="p2p"><div id="asaasTrust"></div><p class="settings-note">Marque somente servidores que você confia</p><div class="p2p-actions"><button id="p2pConnect" class="primary" data-action="p2pConnect">Conectar ao bootstrap</button></div></section><section class="panel settings-panel"><h3>Servidores da Celo</h3><p class="settings-note">Pagamentos exigem que pelo menos 2 dos 3 servidores respondam neste aparelho.</p><div class="p2p-actions"><button id="celoTest" class="secondary" data-action="celoTest">Testar servidores da Celo</button></div><pre id="celoResult" class="p2p-log" aria-live="polite"></pre></section><section class="panel settings-panel"><h3>Mensagem de teste</h3><div class="p2p-actions"><button id="p2pSend" class="primary" data-action="p2pSend" disabled>Enviar mensagem de teste</button></div></section><section class="panel settings-panel"><div class="p2p-head"><h3>Logs de conexão</h3><button class="secondary" aria-label="Copiar logs" data-action="p2pCopy">${ico('copy')}</button></div><pre id="p2pLogs" class="p2p-log" tabindex="0"></pre><div id="p2pCopyStatus" class="hint" role="status"></div><button class="secondary" data-action="p2pClear">Limpar logs</button></section></div>`;
 }
 
-Object.assign(paths, {
-  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
-  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
-  offline: '<path d="m3 3 18 18M3 9a15 15 0 0 1 18 0M7 13a8 8 0 0 1 10 0m-7 4 2-1 2 1m-2 4h.01"/>',
-  spinner: '<path d="M12 3a9 9 0 1 1-9 9"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'
-});
 let visualPage = '',
   notesCleared = null,
   notesOwner = null,
@@ -772,6 +743,8 @@ let visualPage = '',
   filterPeriod = 'all',
   filterType = 'all',
   toastTimer;
+
+// ===== FEEDBACK ==============================================================
 function toastVisual(message, ok = true) {
   if (!access.active()) return;
   $('visualToast')?.remove();
@@ -885,28 +858,24 @@ function wireMovements() {
     };
   });
 }
-const escText = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-// Endereços e hashes da Celo: encurtados na tela (0x5aE6…E93D), com botão de copiar o valor inteiro.
-const isHex = v => /^0x[0-9a-fA-F]{40,}$/.test(v);
-function receiptValue(v) {
-  if (!isHex(v)) return escText(v);
-  return `<span class="hex-value" title="${escText(v)}">${v.slice(0, 6)}…${v.slice(-4)}</span><button type="button" class="copy-mini" data-action="copyText|${v}" aria-label="Copiar ${escText(v)}">${ico('copy')}</button>`;
-}
+
+// ===== COMPROVANTE ===========================================================
 // Extrato em cartões: cada "# Título" abre um cartão (Resumo, Dados do PIX, Dados da rede, Contrato).
+// Linhas e valores encurtados vêm do kit (line/hexValue), os mesmos do Conferir.
 function receiptCards(lines) {
   const cards = [];
   let card = { title: 'Resumo', rows: [] };
   for (const l of lines) {
     if (typeof l === 'string') { if (card.rows.length) cards.push(card); card = { title: l.replace(/^#\s*/, ''), rows: [] }; continue; }
-    card.rows.push(`<div class="review-line"><span>${escText(l[0])}</span><b class="receipt-value">${receiptValue(l[1])}</b></div>`);
+    card.rows.push(line(l[0], l[1]));
   }
   if (card.rows.length) cards.push(card);
-  return cards.map(c => `<div class="receipt-card"><h4 class="market-subhead">${escText(c.title)}</h4>${c.rows.join('')}</div>`).join('');
+  return cards.map(c => `<div class="receipt-card"><h4 class="market-subhead">${esc(c.title)}</h4>${c.rows.join('')}</div>`).join('');
 }
 async function copyText(value) {
   if (!isHex(value)) return;
-  try { await navigator.clipboard.writeText(value); toastVisual('Copiado.'); }
-  catch { toastVisual('Não foi possível copiar. Selecione o texto.', false); }
+  try { await navigator.clipboard.writeText(value); toastVisual(TEXT.copied); }
+  catch { toastVisual(TEXT.copyFailed, false); }
 }
 // Extrato numa tela só: dados do PIX, da rede, data, identificação e contrato escrow.
 function movementDetail(i) {
@@ -923,9 +892,9 @@ function movementDetail(i) {
 }
 async function shareMovement(id) {
   const t = movements.find(item=>item[5].id===id);
-  if (!t || !t[5].done) return toastVisual('Aguarde a conclusão da transferência.',false);
+  if (!t || !t[5].done) return toastVisual(TEXT.waitDone,false);
   try { await payments.shareReceipt(id); }
-  catch (e) { if (e?.name !== 'AbortError') toastVisual('Não foi possível gerar o comprovante.', false); }
+  catch (e) { if (e?.name !== 'AbortError') toastVisual(TEXT.pdfFailed, false); }
 }
 function headerVisual() {
   let el = $('visualTools');
@@ -1005,6 +974,8 @@ function balanceVisual() {
     refreshBalance();
   });
 }
+
+// ===== NOTIFICAÇÕES ==========================================================
 // Notificações: cada movimentação concluída ou com falha vira uma notificação.
 // Ao abrir a tela ela é lida e apagada (o id vai para notesCleared, guardado
 // cifrado no IndexedDB da conta); continua visível só até sair da tela ou
@@ -1090,7 +1061,7 @@ function connectivityVisual() {
     e.id = 'visualOffline';
     e.className = 'visual-offline';
     e.setAttribute('role', 'status');
-    e.textContent = 'Sem conexão com a internet.';
+    e.textContent = TEXT.offline;
     $('screen').prepend(e);
   }
 }
@@ -1144,26 +1115,11 @@ splash.append(logo);
 document.body.append(splash);
 setTimeout(() => splash.remove(), 650);
 
-const statusKeys = ['done','pending','failed','expired','cancelled','reversed','dispute','paid'];
-const statusKey = t => statusKeys.includes(t[4]) ? t[4] : 'done';
-function transactionStatus(t) {
-  const states = {
-    done: ['Concluído', 'check'],
-    pending: ['Pendente', 'clock'],
-    failed: ['Falhou', 'close'],
-    expired: ['Prazo encerrado', 'clock'],
-    cancelled: ['Cancelado', 'ban'],
-    reversed: ['Estornado', 'undo'],
-    dispute: ['Em contestação', 'clock'],
-    paid: ['PIX informado como pago', 'clock']
-  };
-  const key = Object.hasOwn(states, t[4]) ? t[4] : 'done';
-  const [label, icon] = states[key];
-  return `<span class="tx-status tx-${key}">${ico(icon)}${label}</span>`;
-}
-paths.ban = '<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>';
-paths.undo = '<path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 0 12"/>';
-paths.clock = '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>';
+// Estados: nomes, ícones e cores únicos, definidos em pwa/kit.js (STATES).
+function statusKey(t) { return stateKey(t[4]); }
+function transactionStatus(t) { return stateBadge(t[4]); }
+
+// ===== CARTEIRA ==============================================================
 function walletForm(create) {
   return `<form id="walletForm" data-submit="confirmWallet" novalidate>
     ${field('walletPassword', 'Senha atual', 'Confirme sua senha', 'password')}
@@ -1340,6 +1296,8 @@ function leaveAccount(automaticLock) {
   apply();
 }
 
+
+// ===== AÇÕES E FORMULÁRIOS ===================================================
 // Somente estas ações podem ser chamadas pelo HTML interno. A sessão é privada
 // do módulo e verificada antes de qualquer navegação ou envio de formulário.
 const actionsByName = {

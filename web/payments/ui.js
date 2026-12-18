@@ -1,3 +1,9 @@
+// =============================================================================
+// ZYPAY · TELAS DE PAGAMENTO (payments/ui.js)
+// Pagar/Receber com Zypay e PIX, Conferir, janela de processamento, Mercado,
+// tela da ordem (com e sem escrow), comprovante e notificações de pagamento.
+// Componentes, estados e textos padrão: pwa/kit.js. Regras: GUIA-INTERFACE.md.
+// =============================================================================
 import { startEngine, pending, status, canStop, old } from './engine.js';
 import {listenApi} from '../api/service.js';
 import { brl, usdc, units, invoiceCode, pixCode, commissionAddress, check, fee, liquidityShortage, pageOf } from './rules.js';
@@ -10,18 +16,16 @@ import qrcode from './vendor/qrcode-generator/qrcode.js';
 import { hasSession,overDaily,dailyMessage } from '../auth/accounts.js';
 import { Action, State, escrowAddress, minBond } from './escrow.js';
 import { receiptPdf } from './pdf.js';
+import { esc, line, button, flow, TEXT } from '../pwa/kit.js';
 
 const $ = id=>document.getElementById(id);
-const esc = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 // Cartão do recebedor no Conferir PIX: nome em destaque, chave e valor (quando o código tem valor).
 const payeeCard = pix => `<div class="payee-card"><span class="payee-icon" aria-hidden="true">${esc((pix.name||'?').trim().charAt(0).toUpperCase())}</span>
   <div class="payee-info"><small>Recebedor</small><strong>${esc(pix.name||'Não informado')}</strong><small class="payee-key">${esc(pix.key||'')}</small></div>
   ${pix.cents ? `<b class="payee-amount">${esc(brl(pix.cents))}</b>` : ''}</div>`;
-// Endereços e hashes: encurtados, com botão de copiar (ação copyText do app).
-const shown = v => /^0x[0-9a-fA-F]{40,}$/.test(String(v)) ?
-  `<span class="hex-value" title="${v}">${String(v).slice(0,6)}…${String(v).slice(-4)}</span><button type="button" class="copy-mini" data-action="copyText|${v}" aria-label="Copiar ${v}"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>` : esc(v);
-const row = (label,value) => `<div class="review-line"><span>${label}</span><b class="receipt-value">${shown(value)}</b></div>`;
-const btn = (action,title,style='primary') => `<button type="button" class="${style}" data-action="${action}">${title}</button>`;
+// Linhas rótulo/valor, valores encurtados e botões: componentes únicos do kit.
+const row = line;
+const btn = button;
 const when = time => new Date(time).toLocaleString('pt-BR');
 const price = n => 'R$ '+(n/1e6).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:6});
 // Nome pela ótica de quem vê: no Receber PIX o mediador envia USDC (vende) e no Pagar PIX
@@ -45,33 +49,33 @@ function processing() {
     box.id='zyProcessing';
     box.setAttribute('role','dialog');
     box.setAttribute('aria-modal','true');
-    box.style.cssText='position:fixed;inset:0;z-index:9998;display:grid;place-items:center;background:rgba(10,4,30,.55);padding:16px';
-    box.innerHTML=`<style>@keyframes zySpin{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){#zyProcessing .zy-spin{animation-duration:3s!important}}</style>
-      <div style="width:min(360px,100%);background:var(--card,#fff);color:var(--text,#1a1033);border-radius:16px;padding:28px 22px;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.3)">
-        <div class="zy-spin" style="width:56px;height:56px;margin:0 auto 16px;border-radius:50%;border:5px solid rgba(79,14,198,.2);border-top-color:#4f0ec6;animation:zySpin .9s linear infinite"></div>
-        <div class="zy-icon" style="display:none;font-size:44px;line-height:1;margin-bottom:12px"></div>
-        <h3 class="zy-title" style="margin:0 0 8px">Processando transferência</h3>
-        <p class="zy-step" role="status" style="margin:0 0 4px;font-size:18px;font-weight:700"></p>
-        <p class="zy-left" style="margin:0 0 4px;opacity:.8"></p>
-        <p class="zy-tries" style="margin:0 0 4px;opacity:.8"></p>
-        <p class="zy-text" style="margin:0 0 4px;overflow-wrap:anywhere"></p>
-        <form class="zy-ask" style="display:none;text-align:left;margin-top:8px"><label for="zySecond">Senha de transações</label>
-          <input id="zySecond" type="password" autocomplete="off" style="width:100%">
-          <button class="primary" style="margin-top:12px;width:100%">Transferir</button>
-          <button type="button" class="secondary zy-cancel" style="margin-top:8px;width:100%">Cancelar</button></form>
-        <details class="zy-logs" style="display:none;text-align:left;margin-top:14px"><summary class="zy-logs-title">Ver logs do erro</summary>
-          <textarea readonly rows="8" style="width:100%;margin-top:8px;font:12px/1.4 ui-monospace,monospace"></textarea>
-          <button type="button" class="secondary zy-copy" style="margin-top:8px;width:100%">Copiar logs</button></details>
-        <button type="button" class="primary zy-close" style="display:none;margin-top:16px;width:100%">Fechar</button>
+    // Estilo em index.php (seção "Janela de processamento"). Textos em pwa/kit.js (TEXT).
+    box.className='zy-overlay';
+    box.innerHTML=`<div class="zy-box">
+        <div class="zy-spin"></div>
+        <div class="zy-icon" style="display:none"></div>
+        <h3 class="zy-title">${TEXT.processing}</h3>
+        <p class="zy-step" role="status"></p>
+        <p class="zy-left"></p>
+        <p class="zy-tries"></p>
+        <p class="zy-text"></p>
+        <form class="zy-ask" style="display:none"><label for="zySecond">${TEXT.secretLabel}</label>
+          <input id="zySecond" type="password" autocomplete="off">
+          <button class="primary">${TEXT.transfer}</button>
+          <button type="button" class="secondary zy-cancel">${TEXT.cancel}</button></form>
+        <details class="zy-logs" style="display:none"><summary class="zy-logs-title">${TEXT.logs}</summary>
+          <textarea readonly rows="8"></textarea>
+          <button type="button" class="secondary zy-copy">${TEXT.copyLogs}</button></details>
+        <button type="button" class="primary zy-close" style="display:none">${TEXT.close}</button>
       </div>`;
     document.body.append(box);
   }
   const q=c=>box.querySelector(c);
   q('.zy-spin').style.display='';q('.zy-icon').style.display='none';q('.zy-close').style.display='none';
   q('.zy-ask').style.display='none';q('.zy-logs').style.display='none';
-  q('.zy-title').textContent='Processando transferência';q('.zy-text').textContent='';
+  q('.zy-title').textContent=TEXT.processing;q('.zy-text').textContent='';
   for (const c of ['.zy-step','.zy-left','.zy-tries']) q(c).textContent='';
-  let heading='Processando transferência';
+  let heading=TEXT.processing;
   return {
     text:t=>{q('.zy-text').textContent=t;},
     title:t=>{heading=t;q('.zy-title').textContent=t;},
@@ -84,7 +88,7 @@ function processing() {
     },
     close:()=>box.remove(),
     // Senha de transações, só para quem a cadastrou. Resolve null ao cancelar.
-    secret(title='Confirmar transferência',text='Informe sua senha de transações.',action='Transferir') {
+    secret(title=TEXT.confirmTransfer,text=TEXT.secretText,action=TEXT.transfer) {
       return new Promise(resolve=>{
         const form=q('.zy-ask'), input=q('#zySecond');
         q('.zy-spin').style.display='none';q('.zy-title').textContent=title;
@@ -101,20 +105,20 @@ function processing() {
       // Pedido do Luan: a mensagem de erro não mostra o motivo; ele vai só para os logs do erro.
       if (!ok && !notice) {
         logs='Motivo: '+(message||'desconhecido')+(logs?'\n\n'+logs:'');
-        message='A operação não foi concluída. Os detalhes estão em Ver logs do erro.';
+        message=TEXT.failedText;
       }
       q('.zy-step').textContent='';
       if (logs) {
         const area=q('.zy-logs textarea');area.value=logs;q('.zy-logs').style.display='';
-        q('.zy-logs-title').textContent=ok?'Ver detalhes':'Ver logs do erro';
+        q('.zy-logs-title').textContent=ok?TEXT.details:TEXT.logs;
         q('.zy-copy').onclick=async()=>{
-          try {await navigator.clipboard.writeText(area.value);q('.zy-copy').textContent='Copiado';}
-          catch {area.select();q('.zy-copy').textContent='Selecione e copie o texto acima';}
+          try {await navigator.clipboard.writeText(area.value);q('.zy-copy').textContent=TEXT.logsCopied;}
+          catch {area.select();q('.zy-copy').textContent=TEXT.logsSelect;}
         };
       }
       q('.zy-spin').style.display='none';
-      const icon=q('.zy-icon');icon.style.display='';icon.textContent=ok?'✓':'!';icon.style.color=ok?'#16734b':'#b91c1c';
-      q('.zy-title').textContent=ok?'Concluído':'Não foi possível concluir';
+      const icon=q('.zy-icon');icon.style.display='';icon.textContent=ok?'✓':'!';icon.className='zy-icon '+(ok?'zy-ok':'zy-bad');
+      q('.zy-title').textContent=ok?TEXT.done:TEXT.failedTitle;
       q('.zy-text').textContent=message;
       const close=q('.zy-close');close.style.display='';close.focus();
       close.onclick=()=>{box.remove();done?.();};
@@ -520,7 +524,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       if (loading===token) loading=null;
     }
   }
-  const panel = (html,action=transferTab) => render(back(action)+'<section class="panel">'+html+errorBox+'</section>');
+  // Esqueleto único das etapas (pwa/kit.js): Voltar, cartão, conteúdo e área de erro por último.
+  const panel = (html,action=transferTab) => render(flow(action, html+errorBox));
   // Início de uma operação (conexão com o destinatário ou com o mediador): a janela de
   // etapas aparece na hora e fecha quando a tela da operação fica pronta.
   function opening(title,fn,next) {
@@ -766,8 +771,6 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (acts.length && access.account.protected) html+=field('escrowSecond','Senha de transações','Confirme sua senha de transações','password');
     for (const [a,t,s] of acts) html+=btn(a,t,s);
     if (automatic(o)) html+=btn('autoTransfer','Transferir');
-    if (open) html+=btn('escrowRefresh','Consultar andamento','secondary');
-    if (open) html+='<p role="alert" id="orderError">'+esc(o.error||'')+'</p>';
     panel(html);
     current=o;
     quote=null;
@@ -848,11 +851,11 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       // Sem a carteira destravada no login (ou ordens da API), a autorização manual continua disponível.
       else if (engine.apiPermit?.id!==o.id && o.sender && !o.hashes && pending(o) && (o.kind!=='receivePix'||o.credit) && !q)
         html+=btn('prepareOrder','Conferir valor e taxas');
-      html+=btn('refreshOrder','Consultar andamento','secondary');
     }
     if (canStop(o)) html+=btn('stopAfterTest','Encerrar após o teste','secondary');
     // Falhas e fraudes são registradas e denunciadas automaticamente pelo motor (sem botão).
-    if (!o.done && !o.failed) html+='<p role="alert" id="orderError">'+esc(o.error||'')+'</p>';
+    // Sem "Consultar andamento" (pedido do Luan, 18/12): o motor avança a ordem sozinho a cada 10 s e a tela
+    // se atualiza; erros passageiros da tentativa não aparecem embaixo (a falha final aparece no estado).
     panel(html);
     current=o;
     quote=q;
