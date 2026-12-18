@@ -25,7 +25,9 @@ function wrap(text, size, width) {
 }
 
 // title: título; lines: [[rótulo, valor]] ou ['# Seção']; footer: texto final.
-export function receiptPdf({ title, subtitle = '', lines = [], footer = '' }) {
+// logo (opcional): { width, height, data } com pixels RGB já sobre fundo branco; deflate: true se data vier
+// comprimido (FlateDecode). Desenhado no topo no lugar do texto "Zypay" (pedido do Luan, 18/12).
+export function receiptPdf({ title, subtitle = '', lines = [], footer = '', logo = null }) {
   const pages = [];
   let ops = [], y = H - M;
   const newPage = () => { if (ops.length) pages.push(ops.join('\n')); ops = []; y = H - M; };
@@ -33,7 +35,10 @@ export function receiptPdf({ title, subtitle = '', lines = [], footer = '' }) {
     ops.push(`BT ${color} rg /${bold ? 'F2' : 'F1'} ${size} Tf ${x} ${y} Td (${escape(s)}) Tj ET`);
   };
   const need = h => { if (y - h < M) newPage(); };
-  text('Zypay', M, 22, true, '0.36 0.18 0.85'); y -= 28;
+  if (logo) {
+    const lw = 130, lh = Math.round(lw * logo.height / logo.width * 100) / 100;
+    ops.push(`q ${lw} 0 0 ${lh} ${M} ${y - lh + 16} cm /Im1 Do Q`); y -= lh + 10;
+  } else { text('Zypay', M, 22, true, '0.36 0.18 0.85'); y -= 28; }
   text(title, M, 15, true); y -= 18;
   if (subtitle) { for (const l of wrap(subtitle, 11, W - 2 * M)) { text(l, M, 11); y -= 14; } }
   y -= 6;
@@ -55,15 +60,21 @@ export function receiptPdf({ title, subtitle = '', lines = [], footer = '' }) {
   }
   if (footer) { y -= 10; for (const l of wrap(footer, 8, W - 2 * M)) { need(12); text(l, M, 8, false, '0.4 0.4 0.4'); y -= 10; } }
   newPage();
-  // Objetos: 1 catálogo, 2 páginas, 3 e 4 fontes, depois pares (página, conteúdo).
+  // Objetos: 1 catálogo, 2 páginas, 3 e 4 fontes, 5 logo (se houver), depois pares (página, conteúdo).
   const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'];
+  let xobj = '';
+  if (logo) {
+    const bytes = Array.from(logo.data, b => String.fromCharCode(b)).join('');
+    objs.push(`<< /Type /XObject /Subtype /Image /Width ${logo.width} /Height ${logo.height} /ColorSpace /DeviceRGB /BitsPerComponent 8${logo.deflate ? ' /Filter /FlateDecode' : ''} /Length ${bytes.length} >>\nstream\n${bytes}\nendstream`);
+    xobj = ` /XObject << /Im1 ${objs.length} 0 R >>`;
+  }
   const kids = [];
   for (const content of pages) {
     const p = objs.length + 1;
     kids.push(p + ' 0 R');
-    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${p + 1} 0 R >>`);
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${xobj} >> /Contents ${p + 1} 0 R >>`);
     objs.push(`<< /Length ${latin(content).length} >>\nstream\n${content}\nendstream`);
   }
   objs[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`;
