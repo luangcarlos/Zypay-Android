@@ -278,7 +278,12 @@ export class EscrowDesk {
     try {
       if (sell) {
         // Quem recebe sem USDC ganha um adiantamento para o gás do "PIX pago" e do resgate.
-        const advance = await this.balance(t.client).then(b => b < E.gasAdvance ? E.gasAdvance : 0, () => 0);
+        // Um adiantamento por cliente (nó ou carteira) a cada 24 h: limita o custo de quem abre
+        // cobranças sem pagar só para receber o gás.
+        const day = this.now() - 86400000;
+        const given = this.list.some(x => x !== t && x.advanced && x.created > day && (x.peer === t.peer || x.client === t.client));
+        const advance = given ? 0 : await this.balance(t.client).then(b => b < E.gasAdvance ? E.gasAdvance : 0, () => 0);
+        if (advance) t.advanced = true;
         await this.approve(t, gross + f + bond);
         await this.tx(t, E.calls.open({ id, seller: this.address, buyer: t.client, amount: gross, fee: f, bond, advance }));
         t.step = 'USDC travado. Aguardando o PIX na instituição.';

@@ -253,6 +253,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       add('Valor da transferência',cents ? brl(cents) : '');
       const name=o.receiver?.name || code?.name;
       add(o.kind==='receivePix' ? 'Recebedor do PIX (mediador)' : 'Recebedor do PIX',name||'Não informado');
+      // O recebedor vem da instituição do mediador; se diferir do nome gravado no código, os dois aparecem.
+      if (o.receiver?.name && code?.name && o.receiver.name.toLowerCase()!==code.name.toLowerCase()) add('Nome no código PIX',code.name);
       add('Banco de destino',o.receiver?.bank || 'Não informado pela instituição');
       if (code?.key) add('Chave ou localização',code.key);
       if (o.end) add('Identificador PIX (E2E)',o.end);
@@ -679,6 +681,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     let p=null; try { p=o.code ? pixCode(o.code) : null; } catch {}
     html+='<h4 class="market-subhead">Dados do PIX</h4>'+
       row(o.kind==='receivePix'?'Recebedor do PIX (mediador)':'Recebedor do PIX',o.receiver?.name||p?.name||'Não informado')+
+      (o.receiver?.name && p?.name && o.receiver.name.toLowerCase()!==p.name.toLowerCase() ? row('Nome no código PIX',p.name) : '')+
       row('Banco de destino',o.receiver?.bank||'Não informado pela instituição')+row('Valor da transferência',brl(o.cents));
     if (p?.key) html+=row('Chave ou localização',p.key);
     const payer=o.kind==='receivePix' ? o.role==='mediator' : o.role==='client';
