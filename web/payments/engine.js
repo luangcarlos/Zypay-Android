@@ -918,7 +918,10 @@ export class Engine {
     await this.mesh.block(block);
   }
   async advance(o) {
-    if (!o || o.done || o.failed || !o.peer || !this.canSettle(o)) return;
+    if (!o || o.done || o.failed || !o.peer) return;
+    // Conferir na própria instituição um PIX que o mediador já pagou não depende do outro nó:
+    // mesmo com o nó bloqueado ou em conflito, a ordem fecha quando o PIX é confirmado.
+    if (!this.canSettle(o)) { if (o.maker && o.kind==='payPix' && o.readyPix) await this.settle(o); return; }
     try {
       await this.settle(o);
       if (!o.failed) o.error='';
@@ -999,7 +1002,10 @@ export class Engine {
       return;
     }
     if (o.readyPix && !o.end && (o.payout || o.paying)) {
-      const p = await bank(this.account.id,o.binding);
+      // Só leitura: se a integração foi reconectada (outra credencial), consulta com a atual.
+      // O PIX é localizado pelo identificador do pagamento, então outra conta não o encontra.
+      const p = await bank(this.account.id,o.binding).catch(err=>
+        /integração vinculada/.test(err.message) ? bank(this.account.id) : Promise.reject(err));
       const ref = o.payout || (p.id==='woovi' && o.id);
       const info = {};
       const end = ref && await p.paid(ref,d.cents,o.code,info);
@@ -1013,6 +1019,21 @@ export class Engine {
         else o.authorize = info.awaiting;
         await this.save();
       }
+      return;
+    }
+    // Mediador do Pagar PIX: USDC conferido na Celo (readyPix) e PIX confirmado pela instituição.
+    // O outro aparelho fecha a ordem com a assinatura final; se ele não fizer isso em 15 min
+    // (app fechado, versão antiga ou nó bloqueado), a ordem fecha aqui como concluída. O mediador
+    // continua respondendo ao "confirm" do outro lado depois disso.
+    if (o.maker && o.kind==='payPix' && o.readyPix && o.end) {
+      o.endAt ??= now();
+      if (now()-o.endAt>=900000) {
+        o.done=now();
+        o.closedLocally=true;
+        delete o.txs;
+        this.dropSigner(o);
+        await this.saveReputation();
+      } else await this.save();
       return;
     }
     if (!o.sender) {

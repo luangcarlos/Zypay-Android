@@ -174,7 +174,8 @@ export async function bank(owner, expected) {
       } else {
         const tx = await api('payment',{ref});
         const same = tx.id === ref && exactCents(tx.value,true) === cents;
-        if (same && tx.status === 'DONE') return tx.endToEndIdentifier || tx.endToEndId;
+        // Sem o E2E na resposta, o identificador da transação no Asaas serve de comprovante.
+        if (same && tx.status === 'DONE') return tx.endToEndIdentifier || tx.endToEndId || tx.id;
         if (info && same && tx.status === 'AWAITING_CRITICAL_ACTION_AUTHORIZATION') info.awaiting = 'asaas';
       }
     }
