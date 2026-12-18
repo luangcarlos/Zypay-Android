@@ -104,6 +104,9 @@ async function validate(data) {
     // Uma cópia não comprova que a outra instalação parou de executar a ordem.
     if (!o.done && !o.failed) o.archived=true;
   }
+  // Contatos (ID do usuário e nome): opcionais; versões anteriores não têm o campo.
+  if (j.contacts!==undefined) check(Array.isArray(j.contacts) && j.contacts.length<=500 &&
+    j.contacts.every(c=>peer(c?.id) && typeof c.name==='string' && c.name.length>0 && c.name.length<=40));
   for (const {block} of j.blocks) await validateBlock(block);
   for (const report of j.reports) await validateReport(report);
   // As ofertas voltam como estavam: as abertas e ainda dentro do prazo seguem publicadas.

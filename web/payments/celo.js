@@ -41,8 +41,9 @@ export async function quote(deal, tag) {
   const extra = kind === 'receivePix', commission = fee(gross);
   const rpc=await mainnet();
   const available = await balance(from,rpc);
-  // Toda ordem nova começa pelo teste de 0,000001 USDC, inclusive a transferência direta.
-  const probe = deal.probe===1 || kind==='payPix' || extra;
+  // Acordos com probe:0 (as duas pontas nesta versão) não têm envio de teste. Acordos
+  // antigos de PIX sem o campo continuam com o teste de 0,000001 USDC.
+  const probe = deal.probe===1 || deal.probe!==0 && (kind==='payPix' || extra);
   const probeTag = probe ? await digest(['Zypay2/probe',tag]) : null;
   check(available >= gross + (extra ? commission : 0), noFunds);
   const [price,tip,seq] = (await Promise.all([
@@ -108,7 +109,7 @@ export async function signStep(q,secret,i) {
 }
 
 export async function verifyPlan(d,q) {
-  const split=d.probe===1 || d.kind!=='zypay', extra=d.kind==='receivePix';
+  const split=d.probe===1 || d.probe!==0 && d.kind!=='zypay', extra=d.kind==='receivePix';
   check(q.from===d.from && q.to===d.to && q.tag===await digest(d) && address(q.to) &&
     q.feeTag===(d.audit===1?await feeReference(d.id,[d.node,d.client],q.tag):q.tag) &&
     q.commission===fee(d.gross) && q.net>=d.minimum && valid(q.net-Number(split)) &&

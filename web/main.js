@@ -95,7 +95,7 @@ function rows(items = movements.slice(0, 4)) {
   return items
     .map(
       t =>
-        `<div class="movement"><span class="bubble ${t[3] ? 'incoming' : ''}">${ico(t[3] ? 'down' : 'up')}</span><div class="details">${t[0]}<small>${t[1]}</small>${transactionStatus(t)}</div><strong class="${t[3] ? 'incoming' : ''}">${t[2].replace(" · ","<small style=\"display:block;font-weight:400\">")}${t[2].includes(" · ")?"</small>":""}</strong></div>`
+        `<div class="movement"><span class="bubble ${t[3] ? 'incoming' : ''}">${ico(t[3] ? 'down' : 'up')}</span><div class="details">${t[0]}<small>${t[1]}</small>${t[6] ? `<small>Taxas: ${t[6]}</small>` : ''}${transactionStatus(t)}</div><strong class="${t[3] ? 'incoming' : ''}">${t[2].replace(" · ","<small style=\"display:block;font-weight:400\">")}${t[2].includes(" · ")?"</small>":""}</strong></div>`
     )
     .join('');
 }
@@ -281,7 +281,7 @@ function nfcPage() {
 function transferOptions() {
   transferScreen(
     backTo(method === 'PIX' ? 'selectTab|Pagar' : 'backMethod') +
-      `<section class="panel"><h2>${method === 'PIX' ? 'Pagar com PIX' : 'Transferir com Zypay'}</h2>${method==="PIX" ? payments.pixAvailability("payPix") : ""}<p>Escolha como deseja informar o destinatário.</p>${choice('qr', 'Ler QR Code', 'Utilize a câmera do dispositivo', 'qrPage')}${choice(method === 'PIX' ? 'clipboard' : 'code', method === 'PIX' ? 'PIX Copia e Cola' : 'Código de transferência', method === 'PIX' ? 'Cole o código do PIX' : 'Informe o código Zypay', 'codePage')}</section>`
+      `<section class="panel"><h2>${method === 'PIX' ? 'Pagar com PIX' : 'Transferir com Zypay'}</h2>${method==="PIX" ? payments.pixAvailability("payPix") : ""}<p>Escolha como deseja informar o destinatário.</p>${choice('qr', 'Ler QR Code', 'Utilize a câmera do dispositivo', 'qrPage')}${choice(method === 'PIX' ? 'clipboard' : 'code', method === 'PIX' ? 'PIX Copia e Cola' : 'Código de transferência', method === 'PIX' ? 'Cole o código do PIX' : 'Informe o código Zypay', 'codePage')}${method === 'PIX' ? '' : choice('user', 'Transferir para um contato', 'Informe o ID do usuário ou busque um contato', 'contactPage')}</section>`
   );
 }
 function codePage() {
@@ -762,7 +762,6 @@ let visualPage = '',
   notesShown = [],
   filterPeriod = 'all',
   filterType = 'all',
-  filterCurrency = 'all',
   toastTimer;
 function toastVisual(message, ok = true) {
   if (!access.active()) return;
@@ -811,7 +810,6 @@ function filteredMovements() {
   return movements.filter(
     t =>
       (filterType === 'all' || t[3] === (filterType === 'in')) &&
-      (filterCurrency === 'all' || filterCurrency === 'USDC' || t[5].kind !== 'zypay') &&
       (filterPeriod === 'all' || (filterPeriod === 'today'
         ? new Date(t[5].created).toDateString() === new Date().toDateString()
         : t[5].created >= Date.now()-7*86400000))
@@ -848,16 +846,6 @@ function filtersVisual() {
         ['in', 'Recebidos'],
         ['out', 'Enviados']
       ]
-    ],
-    [
-      'Moeda',
-      'filterCurrency',
-      filterCurrency,
-      [
-        ['all', 'Todas'],
-        ['BRL', 'BRL'],
-        ['USDC', 'USDC']
-      ]
     ]
   ]
     .map(
@@ -869,7 +857,6 @@ function filtersVisual() {
 function changeFilter(el) {
   if (el.id === 'filterPeriod') filterPeriod = el.value;
   if (el.id === 'filterType') filterType = el.value;
-  if (el.id === 'filterCurrency') filterCurrency = el.value;
   statementGo(0);
 }
 function wireMovements() {
@@ -898,10 +885,11 @@ function movementDetail(i) {
     `<button class="link back" data-action="navigate|${back}">${ico('back')} Voltar</button><section class="panel"><div class="receipt-brand">Zypay</div><div class="visual-status"><span class="success">${ico('check')}</span><h2>${t[0]}</h2><strong style="font-size:30px">${t[2]}</strong>${transactionStatus(t)}</div>${[
       ['Data e horário', t[1]],
       ['Identificação', t[5].id],
+      ...(t[6] ? [['Taxas pagas', t[6]]] : []),
       ...(t[5].escrow ? [
       ['Origem', t[5].kind === 'receivePix' ? t[5].mediator : t[5].client],
       ['Destino', t[5].kind === 'receivePix' ? t[5].client : t[5].mediator],
-      ['Contrato de escrow', t[5].chainEscrow || ''],
+      ['Contrato', t[5].chainEscrow || ''],
       ['Transações', (t[5].txs || []).join(' ') || 'Nenhuma nesta carteira'],
       ['Moeda', 'USDC - Celo']] : [
       ['Origem', t[5].agreement.data.from],
@@ -1328,7 +1316,7 @@ function leaveAccount(automaticLock) {
   notesShown = [];
   notesToasted.clear();
   statementPage = 0;
-  filterPeriod = filterType = filterCurrency = 'all';
+  filterPeriod = filterType = 'all';
   marketTab = 'Compra';
 
   p2p.clearDraft();

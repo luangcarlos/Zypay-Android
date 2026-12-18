@@ -1,6 +1,6 @@
 import { authorizeWallet, hasSession } from '../auth/accounts.js';
 import { orderSigner } from './signer.js';
-import { exchange,centsFor } from './prices.js';
+import { exchange,centsFor,invoiceBRL,reference,referenceNow } from './prices.js';
 import { checkLimit,pixLimit } from './risk.js';
 import { signingContext } from '../p2p/store.js';
 import { bank } from './pix.js';
@@ -15,7 +15,7 @@ import { Testnet } from './testnet.js';
 import { escrowActive } from './escrow.js';
 import { mainnetChain } from './escrow-chain.js';
 import { EscrowDesk, isEscrowAction, escrowStatus } from './escrow-desk.js';
-import { address, check, candidates, convert, digest, fee, valid, uuid, pixCode, parseInvoice, invoiceCode,commissionAddress, capacity, liquidityShortage } from './rules.js';
+import { address, check, candidates, convert, digest, fee, valid, uuid, pixCode, parseInvoice, invoiceCode,commissionAddress, capacity, liquidityShortage, fairOffer, peer } from './rules.js';
 
 const life = 900000;
 const expiry = () => Date.now()+life;
@@ -304,10 +304,63 @@ export class Engine {
       await this.confirmLink(previous);
       return previous;
     }
+    // direct:1 pede o acordo sem o envio de teste (probe:0). Versões anteriores ignoram o
+    // campo e assinam probe:1; nesse caso o teste de 0,000001 USDC continua.
+    // ZYPAY_FORCE_PROBE simula nos testes um aparelho da versão anterior.
     const request = {id:inv.id,kind:'zypay',wallet:this.account.address,cents:inv.cents||0,price:inv.price||0,invoice:await digest(code),
-      ...await this.presentation(inv.id,inv.node,this.me)};
+      ...(globalThis.ZYPAY_FORCE_PROBE?{}:{direct:1}),...await this.presentation(inv.id,inv.node,this.me)};
     const result = await this.mesh.request(inv.node,inv.id,'open',request);
     return this.accept(inv.node,request,result,inv,api,estimate);
+  }
+  // Transferir para um contato: o pagador informa só o ID do usuário e o valor. O app do
+  // destinatário (aberto e nesta versão) gera a cobrança Zypay e devolve o código; daí em
+  // diante o fluxo é o mesmo do código de transferência.
+  async askInvoice(node,cents) {
+    check(peer(node),'ID do usuário inválido. Confira os 64 caracteres.');
+    check(node!==this.me,'Este é o seu próprio ID de usuário.');
+    check(valid(cents) && cents>=2 && cents<=9999999999,'Informe um valor de pelo menos R$ 0,02.');
+    const id=crypto.randomUUID();
+    let result;
+    try { result=await this.mesh.request(node,id,'askInvoice',{id,cents}); }
+    catch (err) {
+      this.assert();
+      throw Error(/não respondeu|sessão com o outro/.test(err.message) ?
+        'O destinatário não respondeu. Ele precisa estar com o Zypay aberto, conectado e atualizado.' : err.message);
+    }
+    const code=String(result?.code||'');
+    const inv=parseInvoice(code);
+    check(inv.node===node && inv.cents===cents,'A cobrança do destinatário não confere com o ID ou o valor.');
+    return code;
+  }
+  async answerInvoice(from,r) {
+    check(this.unlocked(),'Entre novamente para aceitar uma nova negociação.');
+    check(!this.blocked.has(from),'Nó bloqueado para novas negociações.');
+    check(valid(r.cents) && r.cents>=2 && r.cents<=9999999999);
+    const previous=this.state.orders.find(o=>o.contact===from && o.ask===r.id);
+    if (previous) return {code:invoiceCode(previous)};
+    // Pedidos de terceiros não podem acumular cobranças abertas.
+    const open=this.state.orders.filter(o=>o.contact && !o.peer && pending(o));
+    check(open.length<20 && open.filter(o=>o.contact===from).length<3,'Muitas cobranças pendentes para este contato. Tente mais tarde.');
+    const o=await invoiceBRL(this,r.cents);
+    Object.assign(o,{contact:from,ask:r.id});
+    await this.save();
+    return {code:invoiceCode(o)};
+  }
+  // Contatos salvos (ID do usuário e nome), no diário cifrado da conta e no backup.
+  async saveContact(id,name) {
+    check(peer(id) && id!==this.me,'ID do usuário inválido.');
+    name=String(name).trim().replace(/\s+/g,' ').slice(0,40);
+    check(name.length>0,'Informe um nome para o contato.');
+    const list=this.state.contacts??=[];
+    const found=list.find(c=>c.id===id);
+    if (found) Object.assign(found,{name,at:now()});
+    else { check(list.length<500,'Limite de 500 contatos atingido.'); list.push({id,name,at:now()}); }
+    list.sort((a,b)=>a.name.localeCompare(b.name,'pt-BR'));
+    await this.save();
+  }
+  async deleteContact(id) {
+    this.state.contacts=(this.state.contacts||[]).filter(c=>c.id!==id);
+    await this.save();
   }
   async repeatPix(code) {
     const hash=await digest(code);
@@ -325,7 +378,9 @@ export class Engine {
     check(['payPix','receivePix'].includes(kind));
     const blockedWallets=new Set(this.state.orders.filter(o=>this.blocked.has(o.peer) && o.remote?.wallet).map(o=>o.remote.wallet));
     // Ofertas com escrow só contam depois que o mediador confirmou que está pronto agora.
-    const usable=this.mesh.offers().filter(o=>!blockedWallets.has(String(o.wallet).toLowerCase()))
+    const ref=referenceNow()?.price;
+    if (!ref) reference().catch(()=>{});
+    const usable=this.mesh.offers().filter(o=>!blockedWallets.has(String(o.wallet).toLowerCase()) && fairOffer(o,ref))
       .map(o=>o.escrow===1 && this.escrow ? {...o,qty:this.escrow.readyQty(o)} : o).filter(o=>o.qty>0);
     return capacity(usable,kind==='payPix'?'Compra':'Venda',this.blocked,
       o=>pixLimit(this.state,o.node,this.stats.get(o.node)));
@@ -343,8 +398,10 @@ export class Engine {
     const side = kind === 'payPix' ? 'Compra' : 'Venda';
     const max = this.liquidity(kind);
     check(cents <= max, liquidityShortage(max));
+    // Oferta fora da faixa de preço justo (cotação externa) nunca é usada.
+    const ref=(await reference().catch(()=>null))?.price;
     const offers = candidates(this.mesh.offers().map(o=>o.escrow===1 && this.escrow ? {...o,qty:this.escrow.readyQty(o)} : o)
-      .filter(o=>o.qty>0),side,cents,this.blocked);
+      .filter(o=>o.qty>0 && fairOffer(o,ref)),side,cents,this.blocked);
     check(offers.length,'Sem oferta que cubra o valor integral deste PIX.');
     let reason='';
     for (const offer of offers) {
@@ -353,6 +410,8 @@ export class Engine {
       // PIX Copia e Cola com o valor total: bancos não fazem a etapa de R$ 0,01. Os testes de
       // valor mínimo ficam só na rede Zypay (USDC). Mediadores antigos ignoram e mandam o teste.
       if (kind==='receivePix') req.full=1;
+      // Sem envio de teste quando o mediador também tem esta versão (probe:0 no acordo).
+      if (!globalThis.ZYPAY_FORCE_PROBE) req.direct=1;
       if (cents>pixLimit(this.state,offer.node,this.stats.get(offer.node))) continue;
       // Recebimento PIX: o mediador precisa ter na Celo o USDC e a comissão antes de qualquer PIX.
       if (kind==='receivePix') {
@@ -384,7 +443,7 @@ export class Engine {
       d.price===(r.price||0) && d.offer===(r.offer||'') && d.pix===await digest(code) &&
       (incoming ? (d.full===1 ? r.full===1 && pixCode(code).cents===d.cents && d.remainder===undefined :
         pixCode(code).cents===1 && /^[a-f0-9]{64}$/.test(d.remainder)) : code===(r.code||'')) &&
-      d.probe===1 && d.audit===1 && valid(d.minimum) &&
+      (d.probe===1 || r.direct===1 && d.probe===0) && d.audit===1 && valid(d.minimum) &&
       (normal ? d.expires===source.expires : d.offer===source.id) && !this.order(r.id));
     check(incoming ? d.minimum===d.gross : d.minimum<=d.gross-fee(d.gross));
     // Antes de exibir o PIX, confere de novo o saldo público do mediador.
@@ -462,7 +521,7 @@ export class Engine {
     }
     const base = {type:'agreement',node:this.me,client:from,id,kind,expires,offer:offer?.id || '',
       from:sell ? this.account.address : wallet,to:sell ? wallet : this.account.address,gross,cents,price,
-      probe:1,audit:1,certificate};
+      probe:r.direct===1?0:1,audit:1,certificate};
     const q = await celo.quote(base,await digest(base));
     let trial;
     if (sell && r.full===1) {
@@ -514,6 +573,7 @@ export class Engine {
     if (action.startsWith('tn')) return this.testnet.respond(from,action,r);
     if (isEscrowAction(action)) { check(this.escrow,'Escrow indisponível.'); return this.escrow.respond(from,action,r); }
     if (action==='open') return this.open(from,r);
+    if (action==='askInvoice') return this.answerInvoice(from,r);
     const o = this.order(r.id);
     check(o?.peer===from && !o.archived && o.tag===r.tag && o.agreement && !this.stats.get(from)?.conflict);
     const d = o.agreement.data;
@@ -591,7 +651,7 @@ export class Engine {
           (o.authorization.net===undefined || o.authorization.net===r.net));
         checkCertificate(o.authorization);
       }
-      check(!(d.probe || o.authorization && o.kind!=='zypay') || o.pilot && o.pilot===r.hashes[0] && r.hashes.length===3);
+      check(d.probe===0 || !(d.probe || o.authorization && o.kind!=='zypay') || o.pilot && o.pilot===r.hashes[0] && r.hashes.length===3);
       if (!await celo.confirmed(d,o.tag,r.net,r.hashes)) return {};
       Object.assign(o,{hashes:r.hashes,net:r.net,readyPix:o.kind==='payPix'});
       await this.save();
