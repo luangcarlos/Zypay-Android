@@ -1,16 +1,15 @@
 // Escrow com caução do mediador (contracts/ZypayEscrow.sol).
-// Enquanto não houver contrato publicado na rede principal (deployments[42220] nulo),
-// escrowActive() é falso e o fluxo de pagamento continua exatamente como antes,
-// com o envio de teste de 0,000001 USDC. Nada aqui movimenta saldo sozinho.
+// Publicado na rede principal da Celo em 18/12/2026 pela carteira Zypay do Luan
+// (tx 0x2912ec79dc48db717c669f7dd2dfaa37ecdf2114032b25dce96e2fa3e9e0af3e).
+// Nada aqui movimenta saldo sozinho.
 import { signAsync } from '../auth/vendor/secp256k1/index.js';
 import { keccak_256 } from '../auth/vendor/hashes/sha3.js';
 import { hexToBytes } from '../auth/vendor/hashes/utils.js';
 import { address, check, fee, hex, valid } from './rules.js';
 
-// Endereço do contrato por rede. A rede principal só recebe um endereço depois da
-// publicação decidida pelo Luan (recomendada auditoria externa antes).
+// Endereço do contrato por rede.
 // Celo Sepolia (testnet), publicado em 18/12/2026 com USDC de teste (MockUSDC 0xbad3793b6ae086bf843df9f70cb8de7e21522996).
-export const deployments = Object.freeze({ 42220: null, 11142220: '0xf5f0b4b3a89dc6eff430824c9c9c8d8a418e4680' });
+export const deployments = Object.freeze({ 42220: '0x4a323aeb706846798f871f722af222a34775ac0a', 11142220: '0xf5f0b4b3a89dc6eff430824c9c9c8d8a418e4680' });
 export const testnetToken = '0xbad3793b6ae086bf843df9f70cb8de7e21522996';
 export const escrowAddress = (chain = 42220) => deployments[chain] || null;
 export const escrowActive = (chain = 42220) => !!escrowAddress(chain);
