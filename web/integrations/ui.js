@@ -2,6 +2,7 @@ import { names, payments, explain, IntegrationError } from './providers.js';
 import { overview, perform } from './service.js';
 import { subscribe } from './store.js';
 import { trustedRoutes } from '../p2p/trust.js';
+import { feedback } from '../pwa/kit.js';
 
 const labels = { save: 'Salvar credenciais', test: 'Testar conexão com a API',
   connect: 'Conectar', disconnect: 'Cancelar conexão' };
@@ -104,9 +105,8 @@ export function mountIntegrations(root, access, ico) {
       </section>`;
   }
   function message(text, error = false) {
-    const status = find('#integrationStatus');
-    status.className = error ? 'error' : 'hint ok';
-    status.textContent = text;
+    // Feedback padrão dentro do formulário (pwa/kit.js).
+    feedback(find('#integrationStatus'), text, !error);
   }
   async function render(notice = '') {
     const request = ++epoch;
