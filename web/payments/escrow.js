@@ -9,7 +9,9 @@ import { address, check, fee, hex, valid } from './rules.js';
 
 // Endereço do contrato por rede. A rede principal só recebe um endereço depois da
 // publicação decidida pelo Luan (recomendada auditoria externa antes).
-export const deployments = Object.freeze({ 42220: null, 11142220: null });
+// Celo Sepolia (testnet), publicado em 18/12/2026 com USDC de teste (MockUSDC 0xbad3793b6ae086bf843df9f70cb8de7e21522996).
+export const deployments = Object.freeze({ 42220: null, 11142220: '0xf5f0b4b3a89dc6eff430824c9c9c8d8a418e4680' });
+export const testnetToken = '0xbad3793b6ae086bf843df9f70cb8de7e21522996';
 export const escrowAddress = (chain = 42220) => deployments[chain] || null;
 export const escrowActive = (chain = 42220) => !!escrowAddress(chain);
 
