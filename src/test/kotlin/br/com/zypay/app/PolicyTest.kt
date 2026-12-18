@@ -81,6 +81,17 @@ class PolicyTest {
         assertFalse(Policy.nfcPayload("ZYPAY1" + "x".repeat(2048)))
     }
 
+    @Test fun pdfRules() {
+        assertEquals("comprovante-zypay-1a2b3c4d.pdf", Policy.pdfName("comprovante-zypay-1a2b3c4d.pdf"))
+        assertNull(Policy.pdfName("../comprovante-zypay-1a2b3c4d.pdf"))
+        assertNull(Policy.pdfName("comprovante-zypay-1a2b.pdf/x"))
+        assertNull(Policy.pdfName("outro.pdf"))
+        assertTrue(Policy.pdfBytes(("%PDF-1.4\n" + "x".repeat(80)).toByteArray()))
+        assertFalse(Policy.pdfBytes(("<html>" + "x".repeat(80)).toByteArray()))
+        assertFalse(Policy.pdfBytes("%PDF-".toByteArray()))
+        assertTrue(Policy.needsUnlocked("sharePdf"))
+    }
+
     @Test fun lockRules() {
         assertFalse(Policy.lockDue(0, 100_000))
         assertFalse(Policy.lockDue(10_000, 39_999))

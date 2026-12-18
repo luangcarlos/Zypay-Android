@@ -8,7 +8,7 @@
 //   Sem PIX pago em 30 min, o cliente recupera o USDC e leva a caução.
 // As negociações ficam no diário cifrado da conta (state.escrows), que entra no backup.
 import * as E from './escrow.js';
-import { bank } from './pix.js';
+import { bank, label, institutions } from './pix.js';
 import { authorizeWallet, hasSession } from '../auth/accounts.js';
 import { address, check, convert, digest, fee, pixCode, uuid, valid } from './rules.js';
 
@@ -118,21 +118,28 @@ export class EscrowDesk {
     const o = e.state.offers.find(x => x.id === r.offer && x.escrow === 1 && !x.closed && x.expires > this.now());
     if (!o || e.blocked?.has(from)) return { ok: false, reason: 'Oferta encerrada.' };
     if (!this.canSign()) return { ok: false, reason: 'O mediador precisa abrir o app e confirmar a senha para mediar.' };
-    const funds = await this.balance(this.address);
+    // O saldo congelado pelas outras ofertas e mediações não entra nesta.
+    const funds = await this.balance(this.address) - (e.reserved?.(o.id, false) || 0);
     const qty = EscrowDesk.capacity(o.side, o.qty, funds);
     if (!qty) return { ok: false, reason: 'O mediador está sem saldo para a caução.' };
-    if (o.side === 'Compra') await this.bank(e.account.id, o.binding).then(p => p.funds(Number(BigInt(qty) * BigInt(o.price) / 10000000000n)));
+    const provider = await this.bank(e.account.id, o.binding);
+    if (o.side === 'Compra') await provider.funds(Number(BigInt(qty) * BigInt(o.price) / 10000000000n));
+    else await provider.balance();
     return { ok: true, qty };
   }
 
   // Cliente: abre a negociação com o mediador da oferta.
-  async start(kind, offer, cents, code = '') {
+  async start(kind, offer, cents, code = '', api) {
     check(['receivePix', 'payPix'].includes(kind) && valid(cents) && cents >= 2, 'Valor inválido.');
     check(offer?.escrow === 1 && address(offer.wallet), 'Oferta sem escrow.');
     check(offer.side === (kind === 'receivePix' ? 'Venda' : 'Compra'));
     if (kind === 'payPix') check((pixCode(code).cents ?? cents) === cents, 'Valor do PIX divergente.');
     const gross = convert(cents, offer.price);
-    if (kind === 'payPix') check(await this.balance(this.address) >= gross, 'Saldo USDC insuficiente.');
+    const before = await this.balance(this.address);
+    if (kind === 'payPix') {
+      const free = before - (this.e.reserved?.() || 0);
+      check(free >= gross, (this.e.reserved?.() ? 'Saldo USDC livre insuficiente: parte está congelada nas suas ofertas do Mercado.' : 'Saldo USDC insuficiente.'));
+    }
     const id = crypto.randomUUID();
     const r = await this.e.mesh.request(offer.node, offer.id, 'esOpen',
       { id, offer: offer.id, kind, cents, price: offer.price, wallet: this.address, code: kind === 'payPix' ? code : '' });
@@ -140,8 +147,12 @@ export class EscrowDesk {
     const mediator = String(offer.wallet).toLowerCase();
     check(r?.trade === trade && String(r.wallet).toLowerCase() === mediator, 'Resposta do mediador inválida.');
     if (kind === 'receivePix') check(pixCode(r.code).cents === cents, 'O QR do mediador não tem o valor combinado.');
+    // Dados do PIX para conferir na tela e no extrato. O nome gravado no código vale
+    // quando o mediador não informa o recebedor confirmado pela instituição.
+    const own = pixCode(kind === 'payPix' ? code : r.code).name;
+    const receiver = { name: label(r.receiver?.name) || label(own), bank: label(r.receiver?.bank) };
     const t = { id, escrow: true, role: 'client', kind, peer: offer.node, offer: offer.id, cents, price: offer.price, gross,
-      trade, mediator, client: this.address, created: this.now(), expires: this.now() + lockWait + fundWindow,
+      trade, mediator, client: this.address, receiver, balanceBefore: before, api, created: this.now(), expires: this.now() + lockWait + fundWindow,
       pending: kind === 'receivePix' ? r.code : true, code: kind === 'payPix' ? code : undefined, sender: kind === 'payPix' || undefined,
       step: kind === 'receivePix' ? 'Aguardando o mediador travar o USDC no escrow…' : 'Aguardando o mediador travar a caução no escrow…' };
     this.list.unshift(t);
@@ -225,7 +236,9 @@ export class EscrowDesk {
       check((pixCode(r.code).cents ?? r.cents) === r.cents, 'Valor do PIX divergente.');
       const pix = await digest(r.code);
       check(!this.list.some(x => x.role === 'mediator' && x.pix === pix && !x.done && !x.failed), 'Código PIX reservado ou já utilizado.');
-      const expiresAt = await provider.decode(r.code, r.cents);
+      const info = await provider.inspect(r.code, r.cents);
+      const expiresAt = info.expires;
+      r.receiver = { name: info.name, bank: info.bank };
       check(!expiresAt || expiresAt > this.now() + 60 * 60000, 'Código PIX com validade insuficiente para a liquidação.');
       await provider.funds(r.cents);
     }
@@ -233,7 +246,7 @@ export class EscrowDesk {
     const t = { id: r.id, escrow: true, role: 'mediator', maker: true, kind: r.kind, peer: from, offer: o.id, cents: r.cents,
       price: o.price, gross, trade: id, client: r.wallet.toLowerCase(), mediator: this.address, binding: o.binding,
       created: this.now(), expires: this.now() + fundWindow, step: 'Travando no escrow…', sender: sell };
-    if (!sell) { t.code = r.code; t.pix = await digest(r.code); }
+    if (!sell) { t.code = r.code; t.pix = await digest(r.code); t.receiver = r.receiver; }
     // A oferta continua com o que sobrou; fecha quando o resto não cobre um PIX mínimo.
     o.qty -= gross;
     o.closed = Number(BigInt(o.qty) * BigInt(o.price) / 10000000000n) < 2;
@@ -246,9 +259,10 @@ export class EscrowDesk {
       if (sell) {
         const charge = await provider.create(r.cents, r.id);
         check(pixCode(charge.code).cents === r.cents, 'A cobrança PIX não tem o valor combinado.');
+        t.receiver = { name: label(pixCode(charge.code).name), bank: institutions[provider.id] || '' };
         Object.assign(t, { ref: charge.ref, code: charge.code });
-        reply = { trade: id, wallet: this.address, code: charge.code };
-      } else reply = { trade: id, wallet: this.address };
+        reply = { trade: id, wallet: this.address, code: charge.code, receiver: t.receiver };
+      } else reply = { trade: id, wallet: this.address, receiver: t.receiver };
       await this.save();
     } catch (err) {
       Object.assign(t, { error: err.message, failed: this.now() }); o.qty += gross; o.closed = false;
@@ -322,7 +336,12 @@ export class EscrowDesk {
     if (!t.trade || t.done || t.failed) return;
     const c = await this.read(t);
     t.chain = c;
-    if (final.includes(c.state)) return this.finish(t, c);
+    if (final.includes(c.state)) {
+      this.finish(t, c);
+      // Saldo da carteira depois da liquidação, para o extrato.
+      t.balance = await this.balance(this.address).catch(() => undefined);
+      return;
+    }
     const now = await this.c.time();
     if (c.state === S.None) {
       // O mediador não chegou a abrir no contrato.

@@ -12,6 +12,13 @@ function exactCents(value,allowDebit=false) {
   try {return units(text.replace(/^-/,''),2);} catch {return null;}
 }
 
+// Texto vindo da instituição (nome do recebedor, banco): só caracteres visíveis, até 80.
+export function label(v) {
+  if (typeof v !== 'string') return '';
+  return v.replace(/[\u0000-\u001f\u007f-\u009f<>]/g,'').replace(/\s+/g,' ').trim().slice(0,80);
+}
+export const institutions = Object.freeze({woovi:'Woovi',asaas:'Asaas'});
+
 const opts = () => ({credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',
   redirect:'error',signal:AbortSignal.timeout(16000)});
 const unavailable = 'A instituição não confirmou a operação PIX. Confira a integração e o extrato.';
@@ -55,15 +62,24 @@ export async function bank(owner, expected) {
   const api = (op, args) => forward(config,{op,...args},owner);
   return {
     id, binding,
-    async funds(cents) {
+    // Saldo disponível em centavos (0 é aceito: confirma que a instituição responde).
+    async balance() {
       const amount = w ? (await call('account')).accounts?.find(a => a.isDefault)?.balance?.available :
         exactCents((await api('balance')).balance);
+      check(Number.isSafeInteger(amount) && amount >= 0,'Saldo PIX indisponível. Confira a integração com a instituição.');
+      return amount;
+    },
+    async funds(cents) {
+      const amount = await this.balance().catch(() => null);
       check(valid(amount) && amount >= cents,'Saldo PIX indisponível ou insuficiente.');
     },
-    async decode(code, cents) {
+    async decode(code, cents) { return (await this.inspect(code, cents)).expires; },
+    // Confere o código na instituição e devolve validade, recebedor e banco de destino
+    // (quando a instituição informa; senão, o nome gravado no próprio código).
+    async inspect(code, cents) {
       const parsed = pixCode(code);
       check(!parsed.cents || parsed.cents === cents);
-      let value,expires;
+      let value,expires,name='',bankName='';
       if (w) {
         const data = await call('decode/emv',{emv:code});
         check(data.emv && !data.recLocation,unavailable);
@@ -73,14 +89,18 @@ export async function bank(owner, expected) {
           expires=Date.parse(calendar.criacao)+Number(calendar.expiracao)*1000;
         check(!payload?.status || payload.status==='ATIVA',unavailable);
         value = payload?.valor?.original ?? payload?.value?.original ?? data.emv.transactionAmount;
+        name = label(payload?.recebedor?.nome) || label(payload?.recebedor?.nomeFantasia) || label(data.emv?.merchantName);
+        bankName = label(payload?.recebedor?.banco) || label(data.pixKeyInfo?.bankName);
       } else {
         const data = await api('decode',{code});
         if (data.expirationDate) expires=Date.parse(data.expirationDate);
         value = data.finalValue ?? data.value ?? data.originalValue;
+        name = label(data.receiver?.name) || label(data.receiver?.tradingName);
+        bankName = label(data.receiver?.ispbName);
       }
       check(exactCents(value) === cents,'Valor do PIX ausente ou diferente do informado.');
       check(expires===undefined || expires>Date.now(),'Código PIX vencido ou com validade inválida.');
-      return expires;
+      return {expires, name: name || label(parsed.name), bank: bankName};
     },
     async create(cents, correlationID) {
       if (w) {
