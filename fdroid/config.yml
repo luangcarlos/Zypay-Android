@@ -1,0 +1,12 @@
+# Configuração do repositório F-Droid próprio do Zypay (fdroidserver).
+# Sem segredos: as senhas vêm do ambiente do CI; o caminho da chave e do apksigner é acrescentado pelo job.
+repo_url: https://raw.githubusercontent.com/luangcarlos/Zypay-Android/fdroid/repo
+repo_name: Zypay
+repo_icon: icon.png
+repo_description: >-
+  Repositório oficial do Zypay para Android: carteira de autocustódia para pagar e receber
+  em USDC na rede Celo e via PIX, com rede P2P. Publicado automaticamente a cada nova versão.
+archive_older: 0
+repo_keyalias: {env: ZY_TEST_KEY_ALIAS}
+keystorepass: {env: ZY_TEST_KEYSTORE_PASSWORD}
+keypass: {env: ZY_TEST_KEY_PASSWORD}
