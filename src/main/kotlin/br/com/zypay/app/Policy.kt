@@ -109,11 +109,21 @@ object Policy {
     fun pdfBytes(bytes: ByteArray) =
         bytes.size in 64..(1024 * 1024) && String(bytes, 0, 5, Charsets.ISO_8859_1) == "%PDF-"
 
+    // Notificação do sistema pedida pela PWA: título até 80 e texto até 240 caracteres, sem
+    // caracteres de controle; tag só para agrupar repetições (até 120).
+    data class Alert(val title: String, val text: String, val tag: String)
+    private fun clean(s: String, max: Int) = s.length <= max && s.none { it.isISOControl() }
+    fun alert(title: String, text: String, tag: String): Alert? =
+        if (title.isNotBlank() && clean(title, 80) && clean(text, 240) && clean(tag, 120)) Alert(title, text, tag) else null
+    // No máximo 10 notificações por minuto, para uma página com defeito não inundar a barra.
+    const val ALERTS_PER_MINUTE = 10
+    fun alertAllowed(recent: List<Long>, now: Long) = recent.count { now - it in 0 until 60_000 } < ALERTS_PER_MINUTE
+
     fun nfcPayload(data: String) = data.length in 10..2048 && (data.startsWith("ZYPAY1") || data.startsWith("ZYPAY2"))
 
     // Ações que iniciam algo (arquivo, NFC, outro aplicativo) exigem a tela desbloqueada. Continuações de uma
     // gravação já autorizada, cancelamentos e o Keystore (que pede a própria autenticação) seguem permitidos.
-    private val whileLocked = setOf("capabilities", "cancelNfc", "chunk", "finish", "cancel", "seal", "open", "session")
+    private val whileLocked = setOf("capabilities", "cancelNfc", "chunk", "finish", "cancel", "seal", "open", "session", "notify")
     fun needsUnlocked(action: String) = action !in whileLocked
 
     // "on" quando há sessão aberta na PWA, "off" ao sair. Qualquer outro valor é recusado.

@@ -92,6 +92,19 @@ class PolicyTest {
         assertTrue(Policy.needsUnlocked("sharePdf"))
     }
 
+    @Test fun alertRules() {
+        assertEquals("Zypay", Policy.alert("Zypay", "Transferência recebida", "a1")?.title)
+        assertNull(Policy.alert(" ", "texto", ""))
+        assertNull(Policy.alert("x".repeat(81), "texto", ""))
+        assertNull(Policy.alert("Zypay", "y".repeat(241), ""))
+        assertNull(Policy.alert("Zypay", "linha\u0000", ""))
+        assertFalse(Policy.needsUnlocked("notify")) // chega com o app bloqueado ou em segundo plano
+        val now = 1_000_000L
+        assertTrue(Policy.alertAllowed(List(9) { now - 1000 }, now))
+        assertFalse(Policy.alertAllowed(List(10) { now - 1000 }, now))
+        assertTrue(Policy.alertAllowed(List(10) { now - 60_000 }, now))
+    }
+
     @Test fun lockRules() {
         assertFalse(Policy.lockDue(0, 100_000))
         assertFalse(Policy.lockDue(10_000, 39_999))
