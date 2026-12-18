@@ -13,7 +13,7 @@ import { policy } from './reputation.js';
 import { elevated,pixLimit } from './risk.js';
 import { suspiciousVotes } from './witnesses.js';
 import qrcode from './vendor/qrcode-generator/qrcode.js';
-import { hasSession,overDaily,dailyMessage } from '../auth/accounts.js';
+import { hasSession,overDaily,dailyMessage,highMessage } from '../auth/accounts.js';
 import { Action, State, escrowAddress, minBond, tradeTerms } from './escrow.js';
 import { receiptPdf } from './pdf.js';
 import { authorizeTitle } from './escrow-desk.js';
@@ -90,10 +90,11 @@ function processing() {
       q('.zy-tries').textContent=tries>1?'Tentativa '+tries:'';
     },
     close:()=>box.remove(),
-    // Senha de transações, só para quem a cadastrou. Resolve null ao cancelar.
-    secret(title=TEXT.confirmTransfer,text=TEXT.secretText,action=TEXT.transfer) {
+    // Senha de transações (contas antigas que a têm) ou senha da conta. Resolve null ao cancelar.
+    secret(title=TEXT.confirmTransfer,text=TEXT.secretText,action=TEXT.transfer,label=TEXT.secretLabel) {
       return new Promise(resolve=>{
         const form=q('.zy-ask'), input=q('#zySecond');
+        form.querySelector('label').textContent=label;
         q('.zy-spin').style.display='none';q('.zy-title').textContent=title;
         q('.zy-text').textContent=text;form.querySelector('button.primary').textContent=action;
         form.style.display='';input.value='';input.focus();
@@ -307,12 +308,29 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     }
     return {title:kindName(o),amount:entry?.[2]||'',lines};
   }
+  // Logo do app (versão para fundo claro) em pixels RGB sobre branco, comprimido quando o aparelho permite.
+  async function pdfLogo() {
+    try {
+      const img=document.querySelector('img.lightlogo');
+      if (!img?.naturalWidth) return null;
+      const width=400, height=Math.round(width*img.naturalHeight/img.naturalWidth);
+      const c=document.createElement('canvas'); c.width=width; c.height=height;
+      const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,width,height); g.drawImage(img,0,0,width,height);
+      const px=g.getImageData(0,0,width,height).data, rgb=new Uint8Array(width*height*3);
+      for (let i=0,j=0;i<px.length;i+=4) { rgb[j++]=px[i]; rgb[j++]=px[i+1]; rgb[j++]=px[i+2]; }
+      if (typeof CompressionStream==='function') {
+        const data=new Uint8Array(await new Response(new Blob([rgb]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+        return {width,height,data,deflate:true};
+      }
+      return {width,height,data:rgb};
+    } catch { return null; }
+  }
   async function shareReceipt(id) {
     const o=engine?.order(id) || engine?.escrow?.trade(id);
     check(o,'Movimentação não encontrada.');
     const r=receipt(o);
-    const blob=receiptPdf({title:'Comprovante · '+r.title,subtitle:r.amount,lines:r.lines,
-      footer:'Comprovante gerado no aparelho pelo Zypay em '+when(Date.now())+'. Confira as transações em um explorador da rede Celo e o PIX no banco.'});
+    const blob=receiptPdf({title:'Comprovante · '+r.title,subtitle:r.amount,lines:r.lines,logo:await pdfLogo(),
+      footer:'Comprovante gerado no aparelho pelo Zypay em '+new Date().toLocaleString('pt-BR')+'.'});
     const name='comprovante-zypay-'+String(o.id).slice(0,8)+'.pdf';
     if (window.ZypayAndroid?.sharePdf) return window.ZypayAndroid.sharePdf(blob,name);
     const file=new File([blob],name,{type:'application/pdf'});
@@ -398,8 +416,9 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     <textarea readonly rows="4">${esc(o.error)}</textarea></details>` : '';
   // Conta com senha de transações e app reaberto: as etapas assinadas das negociações em
   // andamento esperam a senha. Um aviso com o botão aparece na lista e na tela da ordem.
+  const secretName=()=>access.account?.protected?'senha de transações':'senha da conta';
   function secretNote() {
-    return engine?.escrow?.needsSecret() ? '<p class="error">Há negociações em andamento esperando a sua senha de transações para continuar sozinhas.</p>'+
+    return engine?.escrow?.needsSecret() ? '<p class="error">Há negociações em andamento esperando a sua '+secretName()+' para continuar sozinhas.</p>'+
       btn('armMediation','Confirmar senha e continuar') : '';
   }
   // Contestações abertas viram notificação (uma por negociação) com o caminho para concluir.
@@ -679,11 +698,12 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         if (second===null) return;
         t.at(stepOf(o));
       } else {
-        // Sem senha de transações: acima do total diário sem senha, a senha da conta confirma.
+        // Sem senha de transações: acima de R$ 50 ou do total diário sem senha, a senha da conta confirma.
         const d=o.agreement?.data||{};
         const agreement={kind:o.kind,cents:o.cents??d.cents,gross:d.gross,ref:o.trade??d.id??o.id};
-        if (overDaily(access.account.id,agreement)) {
-          second=await box.secret('Confirmar transferência',dailyMessage,'Transferir');
+        const high=elevated(agreement) || o.estimate>5000;
+        if (high || overDaily(access.account.id,agreement)) {
+          second=await box.secret('Confirmar transferência',high?highMessage:dailyMessage,'Transferir','Senha da conta');
           if (second===null) return;
           t.at(stepOf(o));
         }
@@ -801,6 +821,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (stop) acts.push(['escrowCancel','Cancelar operação','secondary']);
     if (open) html+=secretNote()+orderLogs(o);
     if (acts.length && access.account.protected) html+=field('escrowSecond','Senha de transações','Confirme sua senha de transações','password');
+    else if (acts.length && o.cents>5000) html+=field('escrowSecond','Senha da conta','Confirme sua senha','password');
     if (automatic(o)) html+=btn('autoTransfer','Transferir');
     for (const [a,t,s] of acts) html+=btn(a,t,s);
     panel(html);
@@ -873,9 +894,9 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
           btn('cancelApi','Cancelar autorização da API','secondary');
       } else if (!automatic(o) && (payout || q || o.needsSigner)) {
         const high=o.estimate>5000 || elevated(d);
-        if (high && !access.account.protected) html+='<p>Cadastre uma senha de transações em Configurações → Carteira antes de autorizar este valor.</p>';
+        // A senha da conta já é pedida aqui; a de transações só para contas antigas que a têm.
         html+=`<form data-submit="authorizePayment">${field('payPassword','Senha da conta','Confirme sua senha','password')}
-          ${high?field('paySecond','Senha de transações','Confirme sua senha de transações','password'):''}
+          ${high && access.account.protected?field('paySecond','Senha de transações','Confirme sua senha de transações','password'):''}
           ${q && o.api?'<label><input id="apiConsent" type="checkbox" style="width:auto;height:auto"> Aguardar a API confirmar esta ordem até '+when(q.until)+'</label>':''}
           <button class="primary">${payout?'Autorizar pagamento PIX':o.needsSigner?'Retomar assinatura':q&&o.api?'Autorizar envio':'Assinar e enviar USDC'}</button></form>`;
       }
@@ -952,8 +973,9 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     const limit=engine?'<p>Seu limite atual por negociação é '+brl(pixLimit(engine.state,engine.me,engine.stats.get(engine.me)))+
       '</p>':'';
     // Senha de transações perdida ao recarregar: sem ela o app não media sozinho e a oferta não aparece como pronta.
-    const arm=own.length && engine?.account.protected && !engine.mediationSecret() ?
-      '<p class="error">Sua oferta está publicada, mas a mediação automática está pausada. Confirme a senha de transações para voltar a atender.</p>'+
+    const big=own.some(o=>Number(BigInt(o.qty)*BigInt(o.price)/10000000000n)>5000);
+    const arm=own.length && (engine?.account.protected || big) && !engine.mediationSecret() ?
+      '<p class="error">Sua oferta está publicada, mas a mediação automática está pausada. Confirme a '+secretName()+' para voltar a atender.</p>'+
       btn('armMediation','Confirmar senha e voltar a mediar') : '';
     const held=engine?.reserved?.()||0;
     // Pedido do Luan (18/12): uma linha só, sempre visível, com o total congelado em todas as ofertas e mediações.
@@ -1048,18 +1070,15 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         usdc(n)+' a '+price(p)+' por USDC. O app confere a instituição e o saldo USDC e congela '+
         (side==='Venda'?'o valor, a comissão e a caução de 20%':'a caução de 20%')+' enquanto a oferta estiver aberta.','Publicar');
       if (!confirmed) return false;
-      // Com senha de transações, ela é pedida uma vez aqui: as entregas da mediação ficam automáticas.
-      let second;
-      if (access.account?.protected) {
-        const box=processing();
-        second=await box.secret('Autorizar mediação automática',
-          'Informe sua senha de transações. Enquanto esta aba estiver aberta, as negociações desta oferta serão entregues sem aprovação manual.','Publicar');
-        if (second===null) return false;
-        box.text('Publicando oferta…');
-        try { await e.createOffer(side,n,p,second); } finally { second=''; box.remove?.(); document.getElementById('zyProcessing')?.remove(); }
-        return true;
-      }
-      await e.createOffer(side,n,p);
+      // Com senha de transações (contas antigas) ou com a senha da conta, pedida uma vez aqui:
+      // as entregas da mediação ficam automáticas (inclusive acima de R$ 50 e do limite diário).
+      const box=processing();
+      let second=await box.secret('Autorizar mediação automática',
+        'Informe sua '+secretName()+'. Enquanto esta aba estiver aberta, as negociações desta oferta serão entregues sem aprovação manual.','Publicar',
+        access.account?.protected?'Senha de transações':'Senha da conta');
+      if (second===null) return false;
+      box.text('Publicando oferta…');
+      try { await e.createOffer(side,n,p,second); } finally { second=''; box.remove?.(); document.getElementById('zyProcessing')?.remove(); }
       return true;
     },ok=>{if(ok){$('marketQty').form.reset();$('marketTotal').textContent=brl(0);toast('Oferta publicada.');}
       if ($('payError')) $('payError').textContent='';});
@@ -1081,7 +1100,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         if (!engine) return;
         const box=processing();
         const second=await box.secret('Autorizar mediação automática',
-          'Informe sua senha de transações. Enquanto o app estiver aberto, as suas ofertas e as negociações em andamento seguem sem aprovação manual.','Confirmar');
+          'Informe sua '+secretName()+'. Enquanto o app estiver aberto, as suas ofertas e as negociações em andamento seguem sem aprovação manual.','Confirmar',
+          access.account?.protected?'Senha de transações':'Senha da conta');
         if (second===null) return;
         box.text('Conferindo…');
         try { await engine.armMediation(second,Date.now()+15*60000+7200000); box.finish(true,'Mediação automática ativa.',()=>update()); }

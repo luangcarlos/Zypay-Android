@@ -1,4 +1,4 @@
-import { authorizeWallet, hasSession } from '../auth/accounts.js';
+import { authorizeWallet, hasSession, checkMediationSecret } from '../auth/accounts.js';
 import { orderSigner } from './signer.js';
 import { exchange,centsFor,invoiceBRL,reference,referenceNow } from './prices.js';
 import { checkLimit,pixLimit } from './risk.js';
@@ -232,12 +232,12 @@ export class Engine {
     return !o.archived && (!this.blocked.has(o.peer) || (!this.stats.get(o.peer)?.conflict &&
       (!!o.hashes || o.kind==='receivePix')));
   }
-  // Quem publica oferta já aceitou mediar: com senha de transações cadastrada, ela é
-  // confirmada uma vez na publicação e fica só na memória desta aba para as entregas
+  // Quem publica oferta já aceitou mediar: a senha de transações (contas antigas que a têm) ou a
+  // senha da conta é confirmada uma vez na publicação e fica só na memória desta aba para as entregas
   // automáticas (USDC no Receber PIX, PIX no Pagar PIX). Some ao recarregar ou sair.
   async armMediation(second,until) {
     check(hasSession(this.account),'Entre novamente na conta.');
-    await authorizeWallet(this.account,null,()=>true,second,{kind:'payPix',cents:9999999999});
+    await checkMediationSecret(this.account,second);
     this.mediation={second,until};
   }
   mediationSecret() {
@@ -293,13 +293,14 @@ export class Engine {
   }
   async createOffer(side,qty,price,second) {
     check(['Compra','Venda'].includes(side) && valid(qty) && valid(price));
-    if (this.account.protected) await this.armMediation(second,now()+15*60000+7200000);
+    // Com senha de transações (contas antigas) ou com a senha da conta, confirmada uma vez aqui.
+    if (second) await this.armMediation(second,now()+15*60000+7200000);
     const provider = await bank(this.account.id);
     const cents = Number(BigInt(qty)*BigInt(price)/10000000000n);
     check(valid(cents) && cents <= 9999999999,'Valor total da oferta inválido.');
     checkLimit(this.state,this.me,this.stats.get(this.me),cents);
     check(globalThis.ZypayP2P?.getState?.().strongWork!==false,'Aguarde a prova de identidade da rede terminar para publicar ofertas.');
-    check(cents<=5000 || this.account.protected,'Cadastre a senha de transações antes de oferecer mais de R$ 50.');
+    check(cents<=5000 || this.account.protected || second,'Confirme a senha da conta para oferecer mais de R$ 50.');
     check(!this.state.offers.some(o=>!o.closed && o.side===side && o.expires>now()),
       'Cancele a oferta anterior deste tipo.');
     // As duas ofertas conferem a instituição (compra: saldo para pagar os PIX; venda: a
@@ -362,8 +363,6 @@ export class Engine {
     const estimate=centsFor(inv.gross,local.price);
     check(!inv.cents || Math.abs(inv.cents-estimate)<=Math.max(1,inv.cents*0.05),
       'A cotação da cobrança diverge do mercado. Peça um novo código.');
-    check(Math.max(estimate,inv.cents||0)<=5000 || this.account.protected,
-      'Cadastre a senha de transações para enviar mais de R$ 50.');
     if (previous) {
       await this.checkTerms(previous);
       previous.estimate=Math.max(previous.estimate||0,estimate);
@@ -457,7 +456,6 @@ export class Engine {
     check(kind!=='receivePix' || cents>1,'O recebimento exige pelo menos R$ 0,02 para o teste PIX.');
     if (kind === 'payPix') {
       const value = pixCode(code).cents;
-      check(cents<=5000 || this.account.protected,'Cadastre a senha de transações para pagamentos acima de R$ 50.');
       check(!await this.repeatPix(code) || repeat,'Confirme o novo uso do código PIX.');
       check(!value || value===cents,'Valor do PIX divergente.');
       check(!this.state.orders.some(o=>o.code===code && pending(o)),'Já existe um pagamento pendente para este código.');
@@ -586,7 +584,7 @@ export class Engine {
       check(offer?.side===(sell?'Venda':'Compra'),stale);
       price = offer.price;
       cents = r.cents;
-      check(cents<=5000 || this.account.protected,'Oferta sem autorização de valor elevado.');
+      check(cents<=5000 || this.account.protected || this.mediationSecret(),'Oferta sem autorização de valor elevado.');
       gross = convert(cents,price);
       check(gross<=offer.qty);
       provider = await bank(this.account.id,offer.binding);

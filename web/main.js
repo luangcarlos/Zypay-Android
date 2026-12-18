@@ -1186,22 +1186,22 @@ function walletPanel(panel, copy, status) {
          <button type="button" id="walletCopy" class="secondary" disabled aria-label="Copiar chave privada" data-action="settingsCopy|walletSecret">${ico('copy')}</button>
        </div>
        <div id="walletPrompt"></div>
-       <details><summary>Senha de transações</summary>
-       <p>Use uma senha diferente para movimentar negociações acima de R$ 50. Guarde-a em segurança. Para trocá-la será preciso informar a atual.</p>
+       ${access.account.protected?`<details><summary>Senha de transações</summary>
+       <p>Sua conta tem uma senha de transações criada numa versão anterior. Ela continua valendo para movimentar negociações acima de R$ 50. Você pode trocá-la ou removê-la; o Zypay não cria mais senhas novas.</p>
        <form data-submit="setTransactionPassword" autocomplete="off">
        ${field('transactionLogin','Senha da conta','Confirme sua senha','password')}
-       ${access.account.protected?field('transactionOld','Senha de transações atual','Senha atual','password'):''}
+       ${field('transactionOld','Senha de transações atual','Senha atual','password')}
        ${field('transactionNew','Nova senha de transações','8 a 128 caracteres','password')}
        ${field('transactionConfirm','Repita a nova senha','Repita a senha','password')}
        <p class="error" role="alert" id="transactionError"></p>
        <button class="primary">Salvar senha de transações</button></form>
-       ${access.account.protected?`<form data-submit="removeTransactionPassword" autocomplete="off" class="remove-transaction">
+       <form data-submit="removeTransactionPassword" autocomplete="off" class="remove-transaction">
        <h4>Remover senha de transações</h4>
-       <p>Sem ela, transferências de até R$ 50 seguem sem pedir senha extra. Valores acima de R$ 50 ficam bloqueados até você cadastrar uma nova senha.</p>
+       <p>Sem ela, valores acima de R$ 50 passam a ser confirmados com a senha da conta.</p>
        ${field('removeTransactionLogin','Senha da conta','Confirme sua senha','password')}
        ${field('removeTransactionOld','Senha de transações atual','Senha atual','password')}
        <p class="error" role="alert" id="removeTransactionError"></p>
-       <button class="primary danger">Remover senha de transações</button></form>`:''}</details>`;
+       <button class="primary danger">Remover senha de transações</button></form></details>`:''}`;
   const details = `${body}
     <p class="settings-note">Guarde uma cópia segura da chave privada antes de receber valores. Quem tiver essa chave poderá movimentar seus ativos.</p>${status}`;
   return `<div class="settings-stack">${panel('USDC - Celo', details)}${access.account.address===null?'':panel('Importar de carteira externa',sweepForm())}</div>`;

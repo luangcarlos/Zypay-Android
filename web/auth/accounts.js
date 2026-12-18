@@ -2,8 +2,8 @@
 import { createWallet, reencryptWallet, revealKey, WalletError, withSecret,signGrant,verifyGrant,sessionKey } from './wallet.js';
 import { bindWallet } from '../payments/installation.js';
 import { elevated } from '../payments/risk.js';
-import { overDaily,recordSpend,clearSpend,dailyMessage } from './daily.js';
-export { overDaily,dailyFree,dailyMessage } from './daily.js';
+import { overDaily,recordSpend,clearSpend,dailyMessage,highMessage } from './daily.js';
+export { overDaily,dailyFree,dailyMessage,highMessage } from './daily.js';
 import { localRelease } from '../payments/release.js';
 import { addressOf,seal } from './wallet.js';
 import { sendToken,normalizePhone,protectRecovery,recovered,gateway } from './sms.js';
@@ -268,7 +268,7 @@ async function reauthenticate(db, current, password) {
 
 async function secondFactor(db,entry,password) {
   const saved=entry.transaction;
-  if (!saved) throw new AccountError('Cadastre a senha de transações em Configurações → Carteira.');
+  if (!saved) throw new AccountError('Não há senha de transações cadastrada.');
   const tag='transaction:'+entry.id;
   const failure=await result(db.transaction('limits').objectStore('limits').get(tag));
   if (failure?.until>Date.now()) throw new AccountError('Aguarde para tentar a senha de transações novamente.');
@@ -317,10 +317,11 @@ export function authorizeWallet(current, password, sign,second,agreement) {
         throw new AccountError('Entre novamente na conta.');
       }
       // Com senha de transações cadastrada, ela é pedida em toda transferência sem a senha da conta.
-      if (entry.transaction || elevated(agreement)) await secondFactor(db,entry,second);
-      else if (overDaily(current.id,agreement)) {
-        // Sem senha de transações: acima do total diário, a senha da conta confirma.
-        if (!second) throw new AccountError(dailyMessage);
+      if (entry.transaction) await secondFactor(db,entry,second);
+      else if (elevated(agreement) || overDaily(current.id,agreement)) {
+        // Sem senha de transações (o app não cria mais essa senha): valores acima de R$ 50 e
+        // acima do total diário são confirmados com a senha da conta.
+        if (!second) throw new AccountError(elevated(agreement)?highMessage:dailyMessage);
         await reauthenticate(db,current,second);
       }
       const done=await withSecret(entry, sessions.get(current.id).key, sign);
@@ -328,11 +329,28 @@ export function authorizeWallet(current, password, sign,second,agreement) {
       return done;
     }
     const entry = await reauthenticate(db, current, password);
-    if (elevated(agreement)) await secondFactor(db,entry,second);
+    // A senha da conta já foi digitada: sem senha de transações, ela basta para valores elevados.
+    if (entry.transaction && elevated(agreement)) await secondFactor(db,entry,second);
     return withSecret(entry, walletKdf(password), sign);
   });
 }
 
+// Confere a senha que a mediação automática guarda na memória: a de transações (contas antigas
+// que a têm) ou a da conta. Não assina nada e não conta no total diário.
+export function checkMediationSecret(current,second) {
+  return exclusive(async db=>{
+    if (!hasSession(current)) throw new AccountError('Entre novamente na conta.');
+    await verifyClient();
+    const entry=await result(db.transaction('accounts').objectStore('accounts').get(current.id));
+    if (!entry || entry.revision!==current.revision || entry.wallet?.address!==current.address) throw new AccountError('Entre novamente na conta.');
+    if (entry.transaction) await secondFactor(db,entry,second);
+    else {
+      if (!second) throw new AccountError(highMessage);
+      await reauthenticate(db,current,second);
+    }
+    return true;
+  });
+}
 export function readPrivateKey(current, password,second) {
   return exclusive(async db => {
     const entry = await reauthenticate(db, current, password);
@@ -349,6 +367,8 @@ export function updateAccount(current, password, changes, stillActive) {
       await secondFactor(db,entry,changes.old);
       delete entry.transaction;
     } else if (changes.transaction!==undefined) {
+      // Pedido do Luan (18/12): o app não cria mais senha de transações. Quem já tem pode trocá-la ou removê-la.
+      if (!entry.transaction && !globalThis.ZYPAY_TEST_TRANSACTION) throw new AccountError('O Zypay não cria mais senha de transações. Valores acima de R$ 50 são confirmados com a senha da conta.');
       if (entry.transaction) await secondFactor(db,entry,changes.old);
       validateNew(entry.username,changes.transaction);
       if (normalize(changes.transaction)===normalize(password))
