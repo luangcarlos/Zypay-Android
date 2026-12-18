@@ -286,7 +286,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     else toast(msg,false);
   }
   async function execute(fn,next) {
-    if (loading) return;
+    // Nunca ignorar o clique em silêncio: avisa que outra operação ainda está em andamento.
+    if (loading) { if ($('payError')) $('payError').textContent='Aguarde: outra operação ainda está em andamento.'; return; }
     if (!engine) return error(Error(reason || 'Pagamentos indisponíveis. Confira se a conta está aberta em outra aba.'));
     const page=version, e=engine, token = loading={};
     const button = document.querySelector('#screen form button.primary, #orderMain');
@@ -367,14 +368,17 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
   // o envio de USDC pelo mediador. A cobrança ao mediador continua no motor mesmo com erro.
   const watching=new Set();
   function receiving(o) {
-    return !!o && o.kind==='receivePix' && !o.maker && o.pixPaid && !o.done && !o.failed && !transferring && !watching.has(o.id);
+    // Recebimento PIX após o PIX confirmado, ou cobrança Zypay direta depois que o pagador leu o código.
+    const pix=o?.kind==='receivePix' && !o.maker && o.pixPaid, direct=o?.kind==='zypay' && !o.sender && !!o.peer;
+    return !!o && (pix || direct) && !o.done && !o.failed && !transferring && !watching.has(o.id);
   }
   async function watchReceive(o) {
     const e=engine;
     if (!receiving(o) || !e) return;
     watching.add(o.id);
     const box=processing();
-    box.title('Recebendo USDC');
+    const pix=o.kind==='receivePix';
+    box.title(pix?'Recebendo USDC':'Recebendo transferência');
     const logs=[], started=Date.now();
     const log=t=>{const line='+'+((Date.now()-started)/1000).toFixed(1)+'s '+t;if (!logs.at(-1)?.endsWith(t)) logs.push(line);};
     const report=()=>{
@@ -387,15 +391,19 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     };
     try {
       const limit=Date.now()+10*60000;
-      while (!o.done && !o.failed && !o.fraud && Date.now()<limit && e===engine) {
+      while (!o.done && !o.failed && !o.fraud && pending(o) && Date.now()<limit && e===engine && !transferring) {
         const line=status(o);
         log(line+(o.error?' · '+o.error:''));
         box.text(line);
         await pause(1500);
       }
-      if (o.done) box.finish(true,'USDC recebido. Transação concluída.',()=>show(o));
-      else box.finish(false,o.error || (o.fraud||o.failed ? 'O mediador não concluiu a entrega.' :
-        'O mediador ainda não enviou o USDC. A cobrança continua automaticamente, com intervalo maior, até a entrega.'),
+      // Uma transferência iniciada neste aparelho assume a janela.
+      if (transferring) return;
+      if (o.done) box.finish(true,pix?'USDC recebido. Transação concluída.':'Transferência recebida. Transação concluída.',()=>show(o));
+      else box.finish(false,o.error || (o.fraud||o.failed ? (pix?'O mediador não concluiu a entrega.':'O pagador não concluiu o envio.') :
+        !pending(o) ? 'Prazo da cobrança encerrado sem o envio do pagador.' :
+        (pix?'O mediador ainda não enviou o USDC. A cobrança continua automaticamente, com intervalo maior, até a entrega.':
+          'O pagador ainda não concluiu o envio. A transferência segue sendo acompanhada em Transferências.')),
         ()=>show(o),report());
     } finally { watching.delete(o.id); }
   }
