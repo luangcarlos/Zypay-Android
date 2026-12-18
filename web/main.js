@@ -14,6 +14,7 @@ import { startChecks, stopChecks, hasPaymentLink } from './integrations/service.
 import { homeStore,subscribe } from './integrations/store.js';
 import { paymentUI, detector } from './payments/ui.js';
 import { mountTestnet } from './payments/testnet-ui.js';
+import { deployerNode, deployEscrow, deployQuote } from './payments/escrow-deploy.js';
 import { externalKey, sweepQuote, signSweep, sweepReceipt, publish } from './payments/celo.js';
 import { addressOf } from './auth/wallet.js';
 import { usdc } from './payments/rules.js';
@@ -636,9 +637,32 @@ await api.receber(1500, 'pedido-001')
 await api.transacao(id)</pre><a href="./API.md" target="_blank" rel="noopener noreferrer">Documentação da API</a></details>`)}
     </div>`;
 }
+// Publicação única do contrato de escrow na rede principal (só no nó do dono do projeto).
+function mountDeploy() {
+  const box=document.createElement('section');
+  box.className='panel settings-panel';
+  box.innerHTML=`<h3>Publicar o contrato de escrow na Celo</h3>
+    <p class="settings-note">Publica o ZypayEscrow na rede principal com a sua carteira Zypay. O gás é pago em USDC. Não há comissão e nenhum outro valor sai da carteira.</p>
+    ${access.account.protected?field('deploySecond','Senha de transações','Confirme sua senha de transações','password'):''}
+    <div class="p2p-actions"><button class="secondary" id="deployQuote">Consultar custo</button><button class="primary" id="deployRun">Publicar contrato</button></div>
+    <pre id="deployLog" class="p2p-log" style="white-space:pre-wrap;word-break:break-all" aria-live="polite"></pre>`;
+  $('settingsContent').appendChild(box);
+  const out=msg=>{$('deployLog').textContent+=msg+'\n';};
+  $('deployQuote').onclick=async()=>{
+    try {const q=await deployQuote(access.account);out(`Custo máximo: ${(q.cost/1e6).toFixed(6)} USDC. Saldo: ${(q.available/1e6).toFixed(6)} USDC. Endereço previsto: ${q.address}`);}
+    catch(err){out('Erro: '+err.message);}
+  };
+  $('deployRun').onclick=async()=>{
+    $('deployRun').disabled=true;
+    try {const r=await deployEscrow(access.account,window.ZypayP2P.getState().id,$('deploySecond')?.value,out);
+      out(`Publicado.\nContrato: ${r.address}\nTransação: ${r.hash}\n\nCopie e envie para o Claude.`);}
+    catch(err){out('Erro: '+err.message);$('deployRun').disabled=false;}
+  };
+}
 function settingsHydrate() {
   if ($('integrations') && access.active()) mountIntegrations($('integrations'), access, ico);
   if ($('walletAddress')) $('walletAddress').value = access.account.address;
+  if ($('walletAddress') && window.ZypayP2P.getState().id === deployerNode) mountDeploy();
   if ($('apiHost')) hydrateApi();
 }
 async function settingsCopy(id) {
