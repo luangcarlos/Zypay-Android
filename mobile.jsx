@@ -108,6 +108,11 @@ async function sharePdf(blob,name) {
   if (bytes.length>1024*1024) throw Error('Comprovante grande demais.');
   await request('sharePdf',JSON.stringify({name,data:base64(bytes)}));
 }
+// Notificação na barra do celular (pagamentos, recebimentos, contestações). Funciona com o
+// app em segundo plano enquanto o serviço da sessão mantém a página viva.
+async function notify(title,text,tag='') {
+  await request('notify',JSON.stringify({title:String(title).slice(0,80),text:String(text).slice(0,240),tag:String(tag).slice(0,120)}));
+}
 const base64=bytes=>{let s='';for(const b of bytes)s+=String.fromCharCode(b);return btoa(s);};
 const unbase64=text=>Uint8Array.from(atob(text),c=>c.charCodeAt(0));
 // Envelope AES-256-GCM em chave do Android Keystore (StrongBox quando houver), exigindo biometria forte
@@ -123,7 +128,7 @@ const deviceKey=Object.freeze({
     return unbase64(await request('open',JSON.stringify({value:base64(sealed),aad:base64(aad)})));
   }
 });
-Object.defineProperty(window,'ZypayAndroid',{value:Object.freeze({navigation,saveBackup,sharePdf,deviceKey})});
+Object.defineProperty(window,'ZypayAndroid',{value:Object.freeze({navigation,saveBackup,sharePdf,deviceKey,notify})});
 document.addEventListener('click',event=>{
   const a=event.target.closest('a[href]');
   if (!a) return;

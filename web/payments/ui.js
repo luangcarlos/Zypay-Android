@@ -421,9 +421,11 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
           !!$('apiWaiting')!==(engine.apiPermit?.id===current.id)) && !$('payPassword') && !loading) show(current);
     }
     // Quem recebe vê a janela de etapas em qualquer tela assim que a operação começa
-    // (por exemplo, uma transferência de contato ou um PIX confirmado com o app em outra página).
+    // (por exemplo, uma cobrança Zypay lida pelo pagador ou um PIX confirmado com o app em outra página).
+    // Transferência por ID de usuário (contato) não abre janela para quem recebe: só a
+    // notificação depois da conclusão (pedido do Luan, 18/12).
     if (engine && !watching.size && !transferring && !document.getElementById('zyProcessing')) {
-      const incoming=engine.state.orders.find(o=>receiving(o) && !watched.has(o.id) && Date.now()-o.created<30*60000);
+      const incoming=engine.state.orders.find(o=>receiving(o) && !o.contact && !watched.has(o.id) && Date.now()-o.created<30*60000);
       if (incoming) { watched.add(incoming.id); queueMicrotask(()=>watchReceive(incoming)); }
     }
     if ($('offerList')) {

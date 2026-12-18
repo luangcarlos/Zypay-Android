@@ -738,6 +738,7 @@ function p2pBody() {
 
 let visualPage = '',
   notesCleared = null,
+  notesPushed = null,
   notesOwner = null,
   notesShown = [],
   filterPeriod = 'all',
@@ -991,10 +992,12 @@ function notesLoad() {
   const owner = access.account;
   if (!owner || notesOwner === owner.id) return;
   notesOwner = owner.id;
-  notesCleared = null;
-  homeStore(owner, state => state.notesCleared).catch(() => null).then(list => {
+  notesCleared = notesPushed = null;
+  homeStore(owner, state => ({ cleared: state.notesCleared, pushed: state.notesPushed })).catch(() => ({})).then(({ cleared, pushed } = {}) => {
     if (access.account?.id !== owner.id || notesOwner !== owner.id) return;
-    notesCleared = new Set(Array.isArray(list) ? list.filter(id => typeof id === 'string') : []);
+    notesCleared = new Set(Array.isArray(cleared) ? cleared.filter(id => typeof id === 'string') : []);
+    // Primeira vez nesta versão: o que já existe não vira notificação do celular.
+    notesPushed = Array.isArray(pushed) ? new Set(pushed.filter(id => typeof id === 'string')) : 'seed';
     notesRefresh();
   });
 }
@@ -1016,9 +1019,41 @@ function noteView(t) {
   return ['Mercado · ' + what, t[0].split(' · ')[0] + ' · ' + t[1], t[2], t[3], t[4], t[5]];
 }
 const notesToasted = new Set();
+// Notificação do sistema (barra do celular). No APK vai pelo Android; no navegador só
+// se a permissão de notificações já tiver sido concedida ao site (o app não pede).
+function systemNotify(title, text, tag) {
+  const android = window.ZypayAndroid;
+  if (android?.notify) return android.notify(title, text, tag).catch(() => {});
+  if (!('Notification' in window) || Notification.permission !== 'granted' || !navigator.serviceWorker) return;
+  navigator.serviceWorker.ready.then(r => r.showNotification(title, { body: text, tag, icon: 'pwa/icon-192.png' })).catch(() => {});
+}
+// Cada notificação nova da tela Notificações aparece uma vez no celular, mesmo com o app
+// fora da tela (o serviço em segundo plano do APK mantém a página viva). Os ids já enviados
+// ficam cifrados na conta, como notesCleared.
+function notesPush() {
+  const owner = access.account;
+  if (!owner || !notesPushed || notesOwner !== owner.id) return;
+  const list = noteList().map(noteView);
+  const fresh = notesPushed === 'seed' ? [] : list.filter(t => !notesPushed.has(noteId(t)));
+  if (notesPushed === 'seed') notesPushed = new Set();
+  else if (!fresh.length) return;
+  const ids = list.map(noteId);
+  for (const id of ids) notesPushed.add(id);
+  homeStore(owner, state => {
+    const all = new Set(Array.isArray(state.notesPushed) ? state.notesPushed : []);
+    for (const id of ids) all.add(id);
+    state.notesPushed = [...all].slice(-NOTES_MAX);
+  }, true).catch(() => {});
+  for (const t of fresh.slice(0, 5)) systemNotify(t[0], t[1] + (t[2] ? ' · ' + t[2] : ''), noteId(t));
+  if (fresh.length > 5) systemNotify('Zypay', (fresh.length - 5) + ' outras notificações. Veja em Notificações.', 'zypay-mais');
+}
 function notesAlert() {
   const recent = noteList().filter(t => t[5].maker && t[4] === 'done' && Date.now() - t[5].done < 120000 && !notesToasted.has(noteId(t)));
   for (const t of recent) notesToasted.add(noteId(t));
+  // Transferência por ID de usuário: quem recebe não vê a janela de etapas, só este aviso ao concluir.
+  const received = noteList().filter(t => t[5].contact && !t[5].sender && t[4] === 'done' && Date.now() - t[5].done < 120000 && !notesToasted.has(noteId(t)));
+  for (const t of received) notesToasted.add(noteId(t));
+  if (received.length) toastVisual('Transferência recebida: ' + received[0][2].replace(' · ', ' / ').replace(/^\+ /, '') + '.');
   const disputes = noteList().filter(t => t[4] === 'dispute' && !notesToasted.has(noteId(t)));
   for (const t of disputes) notesToasted.add(noteId(t));
   if (disputes.length) toastVisual('Contestação aberta: ' + disputes[0][0].split(' · ')[0] + '. Veja em Notificações.', false);
@@ -1044,6 +1079,7 @@ function notesRender() {
     : listEmpty('bell', 'Nenhuma notificação', 'Avisos de pagamentos e recebimentos aparecerão aqui.');
 }
 function notesRefresh() {
+  notesPush();
   if (visualPage !== 'Notificações') notesAlert();
   if (visualPage === 'Notificações') notesRender();
   headerVisual();
@@ -1285,7 +1321,7 @@ function leaveAccount(automaticLock) {
   settingsTab = 'Backup';
   transferTab = 'Pagar';
   method = 'Zypay';
-  notesCleared = notesOwner = null;
+  notesCleared = notesPushed = notesOwner = null;
   notesShown = [];
   notesToasted.clear();
   statementPage = 0;

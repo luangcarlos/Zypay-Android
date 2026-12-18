@@ -25,7 +25,7 @@ const fakeNative=`(() => {
       const m=JSON.parse(data);seen.push(m.action==='session'?'session:'+m.data:m.action);
       if(!/^[0-9a-f-]{36}$/.test(m.id))return;
       const reply=(ok,value=true)=>port2.postMessage(JSON.stringify({id:m.id,ok,value}));
-      if(state.locked&&!['capabilities','cancelNfc','chunk','finish','cancel','seal','open'].includes(m.action))return reply(false,'locked');
+      if(state.locked&&!['capabilities','cancelNfc','chunk','finish','cancel','seal','open','session','notify'].includes(m.action))return reply(false,'locked');
       switch(m.action){
         case 'capabilities':return reply(true,{nfc:!!state.nfc,keystore:!!state.keystore});
         case 'seal':{if(state.auth===false)return reply(false,'auth');const {value,aad}=JSON.parse(m.data);
@@ -34,6 +34,7 @@ const fakeNative=`(() => {
         case 'open':{const {value,aad}=JSON.parse(m.data);const n=atob(value).charCodeAt(29);
           const entry=[...store.values()][n-1];if(!entry||entry[1]!==aad)return reply(false);return reply(true,entry[0]);}
         case 'session':return reply(m.data==='on'||m.data==='off');
+        case 'notify':{const n=JSON.parse(m.data);(window.__alerts??=[]).push(n);return reply(!!n.title&&n.title.length<=80&&n.text.length<=240);}
         case 'external':return reply(m.data===${JSON.stringify(ORIGIN+'/API.md')});
         default:return reply(false);
       }
@@ -108,6 +109,15 @@ await scenario('códigos de erro do nativo chegam ao JavaScript',{keystore:true,
   assert.match(out.auth[1],/Autenticação/);
   assert.equal(out.locked[0],'locked');
   assert.match(out.locked[1],/Desbloqueie/);
+});
+await scenario('notificação do celular passa com o app bloqueado e corta textos longos',{locked:true},async page=>{
+  await page.evaluate(()=>window.ZypayAndroid.notify('Transferência Zypay · Entrada','Agora · + R$ 10,00','id-1'));
+  await page.evaluate(()=>window.ZypayAndroid.notify('T'.repeat(200),'x'.repeat(500)));
+  const got=await page.evaluate(()=>window.__alerts);
+  assert.equal(got.length,2);
+  assert.deepEqual(got[0],{title:'Transferência Zypay · Entrada',text:'Agora · + R$ 10,00',tag:'id-1'});
+  assert.equal(got[1].title.length,80);
+  assert.equal(got[1].text.length,240);
 });
 await scenario('links externos passam pela lista fechada do nativo',{},async page=>{
   await page.click('#api');

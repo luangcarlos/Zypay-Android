@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private val locked get()=lockState.locked
     private var session=false
     private var askedNotify=false
+    private val alertTimes=ArrayList<Long>()
     private val adapter by lazy { NfcAdapter.getDefaultAdapter(this) }
     @Volatile private var tagJob: Pair<String,String>?=null
     private var saveId: String?=null
@@ -390,6 +391,15 @@ class MainActivity : Activity() {
                     adapter!!.enableReaderMode(this, { tag -> receivedTag(tag) },
                         NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or NfcAdapter.FLAG_READER_NFC_F or NfcAdapter.FLAG_READER_NFC_V,null)
                     if(op=="scan") reply(id,true)
+                }
+                "notify" -> {
+                    val args=JSONObject(data)
+                    val alert=requireNotNull(Policy.alert(args.getString("title"),args.optString("text"),args.optString("tag")))
+                    val now=SystemClock.elapsedRealtime()
+                    alertTimes.removeAll { now-it>=60_000 }
+                    check(Policy.alertAllowed(alertTimes,now))
+                    alertTimes.add(now)
+                    reply(id,Alerts.show(this,alert))
                 }
                 "cancelNfc" -> {stopNfc();reply(id,true)}
                 else -> reply(id,false)
