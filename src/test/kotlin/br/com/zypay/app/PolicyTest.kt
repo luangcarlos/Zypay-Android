@@ -173,6 +173,38 @@ class PolicyTest {
         assertFalse(Policy.updateUrl(apk + "?x=1"))
     }
 
+    @Test fun readsGithubDigest() {
+        val hex = "aad1b950b9c1098dd240516e9d05148d20571ebb339e358cb8aaba3b99558305"
+        assertEquals(hex, Policy.updateDigest("sha256:$hex"))
+        assertEquals(hex, Policy.updateDigest("SHA256:" + hex.uppercase()))
+        assertNull(Policy.updateDigest(hex))
+        assertNull(Policy.updateDigest("sha1:$hex"))
+        assertNull(Policy.updateDigest("sha256:" + hex.drop(1)))
+        assertNull(Policy.updateDigest(null))
+        val r = Policy.Release(false, "Zypay.apk", "Zypay 1.0.1078", apk, "sha256:$hex")
+        assertEquals(Policy.Update(1078, apk, hex), Policy.pickUpdate(listOf(r), 1077))
+    }
+
+    @Test fun downloadsOnlyFromGithub() {
+        assertTrue(Policy.updateHost(apk))
+        assertTrue(Policy.updateHost("https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=x"))
+        assertTrue(Policy.updateHost("https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/2"))
+        assertFalse(Policy.updateHost("http://objects.githubusercontent.com/x"))
+        assertFalse(Policy.updateHost("https://evil.example/Zypay.apk"))
+        assertFalse(Policy.updateHost("https://github.com.evil.example/x"))
+        assertFalse(Policy.updateHost("https://user@github.com/x"))
+        assertFalse(Policy.updateHost("https://github.com:8443/x"))
+        assertFalse(Policy.updateHost("not a url"))
+        assertFalse(Policy.updateHost(null))
+    }
+
+    @Test fun installsAloneOnlyWhenSafe() {
+        assertTrue(Policy.autoInstall(background = true, session = false, silent = true))
+        assertFalse("com a tela aberta", Policy.autoInstall(background = false, session = false, silent = true))
+        assertFalse("com a carteira aberta (mediação PIX)", Policy.autoInstall(background = true, session = true, silent = true))
+        assertFalse("precisa confirmação", Policy.autoInstall(background = true, session = false, silent = false))
+    }
+
     @Test fun picksNewestPublishedApk() {
         val older = Policy.Release(false, "Zypay.apk", "Zypay 1.0.1059", apk)
         val newer = Policy.Release(false, "Zypay.apk", "Zypay 1.0.1061", apk.replace("0123456789ab", "ba9876543210"))

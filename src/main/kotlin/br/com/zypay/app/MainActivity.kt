@@ -71,6 +71,12 @@ class MainActivity : Activity() {
     private var dismissedUpdate=0
     private var updateBar: View?=null
     private var updateText: TextView?=null
+    private var updateAction: Button?=null
+    // APK novo já baixado e com SHA-256 conferido, pronto para o instalador do Android.
+    private var ready: java.io.File?=null
+    private var installing=false
+    private var askedInstall=false
+    private var background=false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(state: Bundle?) {
@@ -181,6 +187,8 @@ class MainActivity : Activity() {
                 Gravity.BOTTOM).apply { setMargins(dp(12),0,dp(12),dp(84)) })
         }
         updater=Updater(installedVersion())
+        SelfUpdate.clearNotice(this)
+        SelfUpdate.listener={ runOnUiThread { if(!isDestroyed) installStatus() } }
         setContentView(fitSystemBars(root))
         web.loadUrl(START)
         if(!guard.secure) Toast.makeText(this,"Configure um bloqueio de tela no Android para proteger a carteira.",Toast.LENGTH_LONG).show()
@@ -223,8 +231,10 @@ class MainActivity : Activity() {
         val info=packageManager.getPackageInfo(packageName,0)
         if(android.os.Build.VERSION.SDK_INT>=28) info.longVersionCode else info.versionCode.toLong()
     }.getOrDefault(Long.MAX_VALUE)
-    // Aviso de versão nova do APK, no mesmo estilo do aviso da PWA. "Atualizar" abre o download do APK
-    // no navegador; o Android instala por cima, mantendo os dados, porque a chave de assinatura é a mesma.
+    // Aviso de versão nova do APK, no mesmo estilo do aviso da PWA. O app baixa a versão nova sozinho e a
+    // instala sozinho fora da tela (ver Policy.autoInstall); o aviso só aparece quando falta algo do usuário
+    // ou para instalar na hora. Sem o SHA-256 do GitHub, "Atualizar" abre o download no navegador como antes.
+    // O Android instala por cima, mantendo os dados, porque a chave de assinatura é a mesma.
     private fun updateBanner()=LinearLayout(this).apply {
         orientation=LinearLayout.HORIZONTAL
         gravity=Gravity.CENTER_VERTICAL
@@ -248,7 +258,7 @@ class MainActivity : Activity() {
             setPadding(dp(10),dp(10),dp(10),dp(10))
             setOnClickListener { dismissedUpdate=update?.version?:0;hideUpdate() }
         })
-        addView(Button(this@MainActivity).apply {
+        updateAction=Button(this@MainActivity).apply {
             text="Atualizar"
             isAllCaps=false
             setTextColor(Color.rgb(79,14,198))
@@ -256,8 +266,9 @@ class MainActivity : Activity() {
             background=GradientDrawable().apply { cornerRadius=dp(10).toFloat();setColor(Color.WHITE) }
             minHeight=dp(40);minimumHeight=dp(40)
             setPadding(dp(16),0,dp(16),0)
-            setOnClickListener { openUpdate() }
-        },LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,dp(40)))
+            setOnClickListener { updateTapped() }
+        }
+        addView(updateAction,LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,dp(40)))
     }
     private fun checkUpdate() {
         val now=SystemClock.elapsedRealtime()
@@ -266,14 +277,82 @@ class MainActivity : Activity() {
         updater?.check { found -> runOnUiThread {
             if(isDestroyed || found==null) return@runOnUiThread
             update=found
+            download(found)
+        } }
+    }
+    private fun download(found:Policy.Update) {
+        if(found.sha256==null || found.version==SelfUpdate.failed(this)) return showUpdate()
+        if(ready?.name=="Zypay-"+found.version+".apk") return autoInstall()
+        updater?.download(found,SelfUpdate.dir(this)) { file -> runOnUiThread {
+            if(isDestroyed || update!=found) return@runOnUiThread
+            ready=file?.takeIf { SelfUpdate.verify(this,it,found.version) }
+            if(ready==null) file?.delete()
+            autoInstall()
             showUpdate()
         } }
     }
+    // Fora da tela e sem sessão aberta, instala sem perguntar nada (Android 12+ com a permissão concedida).
+    private fun autoInstall() {
+        val found=update?:return
+        val file=ready?:return
+        // Seletor de arquivo, câmera ou cópia de segurança em andamento também saem da tela: não interrompe.
+        if(installing || SelfUpdate.confirm!=null || picker!=null || camera!=null || output!=null || saveId!=null) return
+        if(!Policy.autoInstall(background,session,SelfUpdate.silent(this))) return
+        installing=SelfUpdate.install(this,file,found.version,false)
+    }
+    private fun installStatus() {
+        installing=false
+        if(SelfUpdate.failed(this)==update?.version) ready=null
+        val confirm=SelfUpdate.confirm
+        // Pedido com o app aberto (Android 11 ou anterior, ou o sistema pediu confirmação): abre a tela do Android.
+        if(confirm!=null && !background && !locked) {
+            SelfUpdate.confirm=null
+            runCatching { startActivity(confirm) }
+        }
+        showUpdate()
+    }
     private fun showUpdate() {
         val found=update?:return
-        if(locked || found.version==dismissedUpdate) return
-        updateText?.text="Nova versão do Zypay disponível (1.0."+found.version+")."
+        if(locked) return
+        val v="1.0."+found.version
+        val (text,action)=when {
+            SelfUpdate.confirm!=null -> "Versão $v pronta para instalar." to "Instalar"
+            installing -> "Instalando a versão $v…" to null
+            ready==null && found.sha256!=null && found.version!=SelfUpdate.failed(this) -> return
+            ready==null -> "Nova versão do Zypay disponível ($v)." to "Atualizar"
+            !SelfUpdate.allowed(this) -> "Versão $v baixada. Permita que o Zypay instale as atualizações sozinho." to "Permitir"
+            !SelfUpdate.silent(this) -> "Versão $v baixada." to "Instalar"
+            session -> "Versão $v baixada. Instala sozinha quando você sair da conta, ou agora." to "Instalar agora"
+            else -> "Versão $v baixada. Instala sozinha quando você sair do app." to "Instalar agora"
+        }
+        // "Depois" só esconde avisos opcionais; a permissão de instalar aparece de novo na próxima versão.
+        if(found.version==dismissedUpdate) return
+        updateText?.text=text
+        updateAction?.visibility=if(action==null) View.GONE else View.VISIBLE
+        if(action!=null) updateAction?.text=action
         updateBar?.visibility=View.VISIBLE
+    }
+    private fun updateTapped() {
+        val found=update?:return
+        if(locked) return
+        val confirm=SelfUpdate.confirm
+        val file=ready
+        when {
+            confirm!=null -> { SelfUpdate.confirm=null;runCatching { startActivity(confirm) } }
+            file==null -> openUpdate()
+            !SelfUpdate.allowed(this) -> {
+                askedInstall=true
+                runCatching { startActivity(SelfUpdate.permissionIntent(this)) }
+                    .onFailure { openUpdate() }
+                Toast.makeText(this,"Ative \"Permitir desta fonte\" para o Zypay se atualizar sozinho.",Toast.LENGTH_LONG).show()
+            }
+            installing -> {}
+            else -> {
+                installing=SelfUpdate.install(this,file,found.version,true)
+                if(!installing) openUpdate()
+            }
+        }
+        showUpdate()
     }
     private fun hideUpdate() { updateBar?.visibility=View.GONE }
     private fun openUpdate() {
@@ -438,7 +517,7 @@ class MainActivity : Activity() {
     private fun setSession(on:Boolean) {
         if(on==session) return
         session=on
-        if(!on) return KeepAliveService.stop(this)
+        if(!on) { KeepAliveService.stop(this);autoInstall();return }
         KeepAliveService.exit={ runOnUiThread { if(!isDestroyed) finishAndRemoveTask() } }
         if(android.os.Build.VERSION.SDK_INT>=33 && !askedNotify &&
            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
@@ -517,14 +596,18 @@ class MainActivity : Activity() {
         super.onResume()
         lock()
         if(::web.isInitialized) checkUpdate()
+        if(askedInstall) { askedInstall=false;showUpdate() }
     }
     override fun onStart() {
         super.onStart()
+        background=false
         // Ao voltar do segundo plano: bloqueia após o prazo, ou pede de novo se ficou bloqueado.
         lockState.onStart(SystemClock.elapsedRealtime(),guard.prompting)
     }
     override fun onStop() {
         lockState.onStop(SystemClock.elapsedRealtime(),guard.prompting)
+        background=true
+        autoInstall()
         super.onStop()
     }
     @Deprecated("Android back navigation")
@@ -543,6 +626,7 @@ class MainActivity : Activity() {
         io.execute {closeSave()};io.shutdown()
         vault.shutdown()
         updater?.shutdown()
+        SelfUpdate.listener=null
         if(::web.isInitialized) web.destroy()
         super.onDestroy()
     }
