@@ -12,6 +12,9 @@ import { collect, certify, checkCertificate } from './vote.js';
 import { present, verifyInstallation } from './installation.js';
 import { liquid, owed, pendingCost, shortage, counterpart } from './liquidity.js';
 import { Testnet } from './testnet.js';
+import { escrowActive } from './escrow.js';
+import { mainnetChain } from './escrow-chain.js';
+import { EscrowDesk, isEscrowAction, escrowStatus } from './escrow-desk.js';
 import { address, check, candidates, convert, digest, fee, valid, uuid, pixCode, parseInvoice, invoiceCode,commissionAddress, capacity, liquidityShortage } from './rules.js';
 
 const life = 900000;
@@ -28,11 +31,12 @@ export const lateWindow = 24*3600000;
 // Intervalo crescente das cobranças ao mediador: 30 s, 1, 2, 4, 8, 16 min, depois a cada 30 min.
 export const backoff = n => Math.min(30000*2**Math.max(0,n-1),1800000);
 // Um PIX já pago ao mediador continua pendente até a entrega do USDC ou a denúncia.
-export const old = o => o.expires <= now() && !o.txs && !o.hashes && !o.credit && !o.pixPaid;
+export const old = o => !o.escrow && o.expires <= now() && !o.txs && !o.hashes && !o.credit && !o.pixPaid;
 export const canStop=o=>['payPix','zypay'].includes(o.kind) && o.sender && o.txs && (o.plan || o.txs.length===3) && !o.probeAck &&
   !o.txs[1]?.attempts && !o.txs[1]?.sent;
-export const pending = o => !o.done && !o.failed && (!old(o) || o.kind === 'receivePix' && o.ref);
+export const pending = o => !o.done && !o.failed && (o.escrow || !old(o) || o.kind === 'receivePix' && o.ref);
 export function status(o) {
+  if (o.escrow) return escrowStatus(o);
   if (o.archived && !o.done && !o.failed) return 'Ordem restaurada. Concilie os comprovantes antes de repetir.';
   if (o.done) return 'Concluído';
   if (o.failed) return o.error;
@@ -79,8 +83,11 @@ export function startEngine(account,active,notify,unlocked) {
       e.unlocked=unlocked;
       // Escrow de teste (Celo Sepolia): independente do motor da rede principal.
       e.testnet=new Testnet(e);
+      // Escrow da rede principal: negociações PIX com mediadores que anunciam escrow:1.
+      // Os testes do fluxo anterior desligam o escrow com ZYPAY_LEGACY_ONLY.
+      if (escrowActive() && !globalThis.ZYPAY_LEGACY_ONLY) e.escrow=new EscrowDesk(e,mainnetChain());
       e.changed();
-      handle = setInterval(()=>{e.tick();e.testnet.tick().catch(()=>{});},10000);
+      handle = setInterval(()=>{e.tick();e.testnet.tick().catch(()=>{});e.escrow?.tick().then(()=>e.changed(),()=>{});},10000);
       e.tick();
       await new Promise(resolve=>ctl.signal.addEventListener('abort',resolve,{once:true}));
     } finally {
@@ -234,10 +241,14 @@ export class Engine {
     check(cents<=5000 || this.account.protected,'Cadastre a senha de transações antes de oferecer mais de R$ 50.');
     check(!this.state.offers.some(o=>!o.closed && o.side===side && o.expires>now()),
       'Cancele a oferta anterior deste tipo.');
-    if (side === 'Venda') check(await celo.balance(this.account.address) >= qty+fee(qty),'Saldo USDC insuficiente.');
+    const funds = await celo.balance(this.account.address);
+    if (side === 'Venda') check(funds >= qty+fee(qty),'Saldo USDC insuficiente.');
     else await provider.funds(cents);
     this.assert();
     const offer = {id:crypto.randomUUID(),side,qty,price,expires:expiry(),binding:provider.binding};
+    // Com saldo para a caução (e o gás), a oferta passa a usar o escrow da rede principal.
+    // Clientes antigos seguem pelo fluxo anterior na mesma oferta.
+    if (this.escrow && funds >= EscrowDesk.need(side,qty)+50000) offer.escrow=1;
     this.state.offers = this.state.offers.filter(o=>!o.closed && o.expires>now());
     this.state.offers.push(offer);
     await this.save();
@@ -337,6 +348,11 @@ export class Engine {
         const gross=convert(cents,offer.price);
         const funds=await liquid(offer.wallet,gross+fee(gross)).catch(()=>null);
         if (!funds?.ok) continue;
+      }
+      // Mediador com escrow: sem envio de teste; o contrato garante as duas pontas.
+      if (offer.escrow===1 && this.escrow) {
+        try { return await this.escrow.start(kind,offer,cents,code); }
+        catch (err) { this.assert(); if (/Saldo USDC insuficiente|Valor do PIX divergente/.test(err.message)) throw err; continue; }
       }
       Object.assign(req,await this.presentation(req.id,offer.node,this.me));
       let result;
@@ -485,6 +501,7 @@ export class Engine {
   }
   async respond(from,action,r) {
     if (action.startsWith('tn')) return this.testnet.respond(from,action,r);
+    if (isEscrowAction(action)) { check(this.escrow,'Escrow indisponível.'); return this.escrow.respond(from,action,r); }
     if (action==='open') return this.open(from,r);
     const o = this.order(r.id);
     check(o?.peer===from && !o.archived && o.tag===r.tag && o.agreement && !this.stats.get(from)?.conflict);
