@@ -951,7 +951,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       '<p class="error">Sua oferta está publicada, mas a mediação automática está pausada. Confirme a senha de transações para voltar a atender.</p>'+
       btn('armMediation','Confirmar senha e voltar a mediar') : '';
     const held=engine?.reserved?.()||0;
-    const frozenNote=(held ? '<p class="hint">USDC congelado nas suas ofertas e mediações: '+usdc(held)+'. Esse saldo não sai em outras transferências enquanto a oferta estiver aberta.</p>' : '')+
+    // Pedido do Luan (18/12): uma linha só, sempre visível, com o total congelado em todas as ofertas e mediações.
+    const frozenNote=(engine ? row('Saldo congelado',usdc(held)) : '')+
       (engine?.offerNotice ? '<p class="error">'+esc(engine.offerNotice)+'</p>' : '');
     const mine=(own.length ? '<h4 class="market-subhead">Sua oferta</h4>'+frozenNote+arm+own.map(o=>offer(o,true)).join('') : frozenNote)+(own.length ?
       '<h4 class="market-subhead">Ofertas de '+side.toLowerCase()+' da rede</h4>' : '');
