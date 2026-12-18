@@ -13,7 +13,7 @@ import { policy } from './reputation.js';
 import { elevated,pixLimit } from './risk.js';
 import { suspiciousVotes } from './witnesses.js';
 import qrcode from './vendor/qrcode-generator/qrcode.js';
-import { hasSession,overDaily,dailyMessage,highMessage } from '../auth/accounts.js';
+import { hasSession,forgetSession,overDaily,dailyMessage,highMessage } from '../auth/accounts.js';
 import { Action, State, escrowAddress, minBond, tradeTerms } from './escrow.js';
 import { receiptPdf } from './pdf.js';
 import { authorizeTitle } from './escrow-desk.js';
@@ -494,20 +494,30 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
   function start() {
     const owner = access.account;
     if (session && session.owner.id===owner.id && session.owner.revision===owner.revision && engine) {
-      session.locked=false;
+      session.locked=false; session.background=false;
       history();refresh();update();
       return;
     }
     end();
     const currentSession=session={owner,locked:false};
-    const unlocked=()=>session===currentSession && !currentSession.locked && access.account?.revision===owner.revision;
+    // open: conta aberta na tela (API e ações do usuário). unlocked: o motor pode agir; com a
+    // sessão expirada sozinha, segue em segundo plano enquanto houver oferta ou negociação aberta.
+    const same=()=>session===currentSession && (access.account||currentSession.owner)?.revision===owner.revision;
+    const open=()=>same() && !currentSession.locked && access.account?.revision===owner.revision;
+    const unlocked=()=>same() && (!currentSession.locked || currentSession.background);
     let previous = '',notice = '';
     close = startEngine(owner,()=>session===currentSession,(e,err)=>{
       if (session!==currentSession) return;
       engine=e;
+      if (e) e.userUnlocked=open;
       if (e && !currentSession.api) currentSession.api=listenApi(e,toast);
       reason=err;
-      if (!unlocked()) return;
+      // Em segundo plano até acabar o que estava aberto; depois a carteira sai da memória.
+      if (currentSession.locked && currentSession.background && e && !busy(e)) {
+        currentSession.background=false;
+        forgetSession(owner.id);
+      }
+      if (!open()) return;
       if (!engine) { update(); return; }
       const v = [...e.state.orders,...(e.state.escrows||[])].map(o=>o.id+status(o)).join()+'-'+(currentPrice(e)?.price||'');
       if (previous!==v) {
@@ -521,11 +531,19 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       update();
     },unlocked);
   }
-  function end(automatic=false) {
+  // Há algo que o motor precisa continuar fazendo sem ninguém na tela?
+  function busy(e=engine) {
+    if (!e?.state) return false;
+    const t=Date.now();
+    return e.state.offers?.some(o=>!o.closed && o.expires>t) || e.state.orders?.some(o=>pending(o) && !old(o)) ||
+      (e.state.escrows||[]).some(x=>!x.done && !x.failed);
+  }
+  function end(automatic=false,background=false) {
     leave();
     if (automatic && session) {
       engine?.cancelApi();
       session.locked=true;
+      session.background=!!background;
       loading=null;
       movements.length=0;
       return;
@@ -1083,7 +1101,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     },ok=>{if(ok){$('marketQty').form.reset();$('marketTotal').textContent=brl(0);toast('Oferta publicada.');}
       if ($('payError')) $('payError').textContent='';});
   }
-  return {start,end,leave,review,receivePage,receive,pendingHtml,expiredNotes,offersHtml,offerGo,pixAvailability,marketReview,receipt,shareReceipt,disputeNotes,
+  return {start,end,leave,background:()=>!!session && busy(),review,receivePage,receive,pendingHtml,expiredNotes,offersHtml,offerGo,pixAvailability,marketReview,receipt,shareReceipt,disputeNotes,
     engine:()=>engine,
     balance:async()=>balance(access.account.address),
     valuation(amount,lastPrice) {

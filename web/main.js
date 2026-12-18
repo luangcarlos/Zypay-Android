@@ -70,7 +70,7 @@ const $ = id => document.getElementById(id);
 const access = createAccess(ico, enterAccount, leaveAccount, () => {
   payments.end();
   payments.start();
-});
+}, () => payments.background());
 const { field, rules } = access;
 // Ícones: um conjunto só, em pwa/kit.js.
 function ico(n) { return icon(n); }
@@ -1303,9 +1303,9 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearWallet();
 });
 
-function leaveAccount(automaticLock) {
+function leaveAccount(automaticLock, background = false) {
   if (android) window.ZypayAndroid.navigation(null);
-  payments.end(automaticLock);
+  payments.end(automaticLock, background);
   unmountIntegrations();
   if (!automaticLock) stopChecks();
   clearWallet();

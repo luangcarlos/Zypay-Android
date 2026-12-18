@@ -773,13 +773,13 @@ export class Engine {
     }
   }
   async approveApi(o,q,password,second,shareFee) {
-    check(this.unlocked() && o.api && !this.apiPermit && q.tag===o.tag && q.until>now() &&
+    check((this.userUnlocked||this.unlocked)() && o.api && !this.apiPermit && q.tag===o.tag && q.until>now() &&
       o.sender && !o.hashes && !old(o) && this.canSettle(o),'Ordem indisponível ou outra autorização em andamento.');
     await this.guard();
     await this.checkTerms(o);
     const plan=structuredClone(q);
     const signer=await orderSigner(this.account,password,second,o.agreement.data,plan,0,o.estimate);
-    if (!this.unlocked() || !this.active() || q.until<=now()) {signer.close();throw Error(stale);}
+    if (!(this.userUnlocked||this.unlocked)() || !this.active() || q.until<=now()) {signer.close();throw Error(stale);}
     const timer=setTimeout(()=>{this.cancelApi();this.changed();},q.until-now());
     this.apiPermit={id:o.id,plan,signer,shareFee,timer};
     this.changed();
