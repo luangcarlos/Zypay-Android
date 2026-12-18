@@ -5,7 +5,7 @@ import { keccak_256 } from '../auth/vendor/hashes/sha3.js';
 import { hexToBytes, bytesToHex } from '../auth/vendor/hashes/utils.js';
 import { mainnet } from './rpc.js';
 import { token } from './celo.js';
-import { escrowAddress } from './escrow.js';
+import { escrowAddress, escrowV2Address } from './escrow.js';
 import { check } from './rules.js';
 
 const adapter = '0x2f25deb3848c207fc8e0c34035b3ba7fc157602b';
@@ -24,14 +24,14 @@ const big = v => { check(typeof v === 'string' && /^0x[0-9a-f]+$/i.test(v), 'A c
 const pause = ms => new Promise(r => setTimeout(r, ms));
 
 export function mainnetChain() {
-  const escrow = escrowAddress(42220);
+  const escrow = escrowAddress(42220), escrowV2 = escrowV2Address(42220);
   check(escrow, 'Escrow indisponível na rede principal.');
   return {
-    chain: 42220, escrow, token,
+    chain: 42220, escrow, escrowV2, token,
     async call(to, data) { const rpc = await mainnet(); return rpc('eth_call', { to, data }, 'latest'); },
     // sign recebe uma função que usa a chave e devolve {raw, hash}.
     async send(sign, from, to, data) {
-      check([escrow, token].includes(to.toLowerCase()), 'Destino não permitido para o escrow.');
+      check([escrow, escrowV2, token].filter(Boolean).includes(to.toLowerCase()), 'Destino não permitido para o escrow.');
       const rpc = await mainnet();
       const [price, tip, nonce, gas] = (await Promise.all([rpc('eth_gasPrice', adapter), rpc('eth_maxPriorityFeePerGas', adapter),
         rpc('eth_getTransactionCount', from, 'pending'), rpc('eth_estimateGas', { from, to, data, feeCurrency: adapter })])).map(big);

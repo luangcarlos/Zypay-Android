@@ -13,6 +13,12 @@ export const deployments = Object.freeze({ 42220: '0x4a323aeb706846798f871f722af
 export const testnetToken = '0xbad3793b6ae086bf843df9f70cb8de7e21522996';
 export const escrowAddress = (chain = 42220) => deployments[chain] || null;
 export const escrowActive = (chain = 42220) => !!escrowAddress(chain);
+// ZypayEscrowV2 (contestação com prazo e Receber PIX automático). Fica nulo até o Luan
+// publicar na rede principal pelo botão do app; até lá, as negociações seguem na v1.
+export const deploymentsV2 = Object.freeze({ 42220: null, 11142220: null });
+export const escrowV2Address = (chain = 42220) => deploymentsV2[chain] || null;
+export const disputeWindow = 72 * 3600; // 72 h para resolver a contestação (decisão do Luan)
+export const isV2 = contract => !!contract && Object.values(deploymentsV2).includes(String(contract).toLowerCase());
 
 // Prazos e caução padrão das negociações com escrow.
 export const payWindow = 1800;          // 30 min para quem paga o PIX marcar o pagamento
@@ -43,6 +49,8 @@ const sel = {
   reclaim: selector('reclaim(bytes32)'),
   settle: selector('settle(bytes32,uint256,bytes,bytes)'),
   trades: selector('trades(bytes32)'),
+  open2: selector('open(bytes32,(address,address,uint128,uint128,uint128,uint128,uint64,uint64,uint64))'),
+  expire: selector('expire(bytes32)'),
 };
 
 // Identificador da negociação no contrato: derivado da etiqueta assinada do acordo.
@@ -61,7 +69,13 @@ export const calls = {
     return '0x'+sel.settle+b32(id)+word(toSeller)+a.head+b.head+a.tail+b.tail;
   },
   trades: id => '0x'+sel.trades+b32(id),
+  // v2: o identificador sai de (salt, seller, buyer); os termos são um struct estático.
+  open2: ({salt, seller, buyer, amount, fee: f, bond, advance=0, pay=payWindow, release=releaseWindow, dispute=disputeWindow}) =>
+    '0x'+sel.open2+b32(salt)+addr(seller)+addr(buyer)+[amount,f,bond,advance,pay,release,dispute].map(word).join(''),
+  expire: id => '0x'+sel.expire+b32(id),
 };
+// Identificador v2 = keccak256(abi.encode(salt, seller, buyer)), igual ao tradeId() do contrato.
+export const tradeId2 = (salt, seller, buyer) => '0x'+hex(kec(hexToBytes(b32(salt)+addr(seller)+addr(buyer))));
 
 // abi.encode(string,uint256,address,bytes32,uint8|uint256), igual ao contrato.
 function encodeDigest(label, chain, contract, id, value) {
@@ -84,11 +98,13 @@ export const signAction = (secret, chain, contract, id, action) => sign65(action
 export const signSettle = (secret, chain, contract, id, toSeller) => sign65(settleDigest(chain, contract, id, toSeller), secret);
 
 export function decodeTrade(ret) {
-  check(typeof ret === 'string' && /^0x[0-9a-f]{768}$/i.test(ret),'Resposta do contrato inválida.');
+  check(typeof ret === 'string' && /^0x(?:[0-9a-f]{768}|[0-9a-f]{960})$/i.test(ret),'Resposta do contrato inválida.');
+  const v2 = ret.length === 962;
   const w = i => BigInt('0x'+ret.slice(2+i*64, 66+i*64));
   const a = i => '0x'+ret.slice(26+i*64, 66+i*64).toLowerCase();
   return { seller:a(0), buyer:a(1), sellerIsMediator:w(2)===1n, state:Number(w(3)), amount:Number(w(4)), fee:Number(w(5)),
-    bond:Number(w(6)), advance:Number(w(7)), payWindow:Number(w(8)), releaseWindow:Number(w(9)), payBy:Number(w(10)), releaseBy:Number(w(11)) };
+    bond:Number(w(6)), advance:Number(w(7)), payWindow:Number(w(8)), releaseWindow:Number(w(9)), payBy:Number(w(10)), releaseBy:Number(w(11)),
+    ...(v2 ? {disputeWindow:Number(w(12)), resolveBy:Number(w(13)), unpaid:w(14)===1n} : {}) };
 }
 
 export async function readTrade(rpc, id, chain = 42220) {
@@ -104,6 +120,7 @@ export function checkLock(t, {seller, buyer, amount, mediatorSells, state}, at =
     t.sellerIsMediator === mediatorSells && t.amount === amount && t.fee >= fee(amount) &&
     t.bond >= minBond(amount) && t.releaseWindow <= releaseWindow && t.payWindow <= payWindow && t.advance <= gasAdvance,
     'O escrow não corresponde à negociação.');
+  check(t.disputeWindow === undefined || t.disputeWindow <= disputeWindow, 'Prazo de contestação acima do combinado.');
   check(t.state === state, 'O escrow não está no estado esperado.');
   if (state === State.Funded) check(t.payBy - at >= 300, 'Prazo do escrow quase vencido.');
   return true;

@@ -43,7 +43,7 @@ function rlp(v) {
 
 // Assina e envia uma transação EIP-1559 (gás em CELO de teste). Só para o escrow ou o token de teste.
 export async function sendTx(secret, from, to, data) {
-  check([net.escrow, net.token].includes(to.toLowerCase()), 'Destino não permitido no modo testnet.');
+  check([net.escrow, net.escrowV2, net.token].filter(Boolean).includes(to.toLowerCase()), 'Destino não permitido no modo testnet.');
   check(Number(await rpc('eth_chainId')) === net.chain, 'O RPC não está na Celo Sepolia.');
   const [nonce, price, tip] = await Promise.all([rpc('eth_getTransactionCount', from, 'pending'), rpc('eth_gasPrice'),
     rpc('eth_maxPriorityFeePerGas').catch(() => '0x0')]).then(v => v.map(BigInt));
