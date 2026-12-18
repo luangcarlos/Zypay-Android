@@ -932,20 +932,23 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
   // Transferir para um contato: ID do usuário de destino (digitado ou de um contato salvo)
   // e valor. Ao enviar, o ID pode ser salvo com um nome para as próximas transferências.
   const contacts=()=>engine?.state.contacts||[];
+  // Contatos só aparecem depois da busca (pedido do Luan, 18/12), em lista com inicial, nome e ID encurtado.
   function contactRows(filter='') {
     const all=contacts(), f=String(filter).trim().toLowerCase();
     if (!all.length) return '<p class="hint">Nenhum contato salvo ainda.</p>';
-    const list=all.filter(c=>!f || c.name.toLowerCase().includes(f) || c.id.includes(f));
+    if (!f) return '';
+    const list=all.filter(c=>c.name.toLowerCase().includes(f) || c.id.includes(f));
     if (!list.length) return '<p class="hint">Nenhum contato encontrado.</p>';
-    return list.map(c=>`<div class="market-order compact-order"><div class="compact-person"><b>${esc(c.name)}</b>
-      <small style="overflow-wrap:anywhere">${esc(c.id)}</small></div>
-      ${btn('contactPick|'+c.id,'Selecionar','market-outline')}${btn('contactDelete|'+c.id,'Apagar','link')}</div>`).join('');
+    return '<ul class="contact-list">'+list.map(c=>`<li class="contact-row">
+      <span class="payee-icon" aria-hidden="true">${esc(c.name.trim().charAt(0).toUpperCase()||'?')}</span>
+      <span class="contact-info"><b>${esc(c.name)}</b><small title="${esc(c.id)}">${esc(c.id.slice(0,8))}…${esc(c.id.slice(-6))}</small></span>
+      ${btn('contactPick|'+c.id,'Selecionar','market-outline')}${btn('contactDelete|'+c.id,'Apagar','link')}</li>`).join('')+'</ul>';
   }
   function contactPage() {
     panel(`<h2>Transferir para um contato</h2>
       <p>Informe o ID do usuário de destino ou escolha um contato salvo. O destinatário precisa estar com o Zypay aberto e conectado.</p>
-      <label for="contactSearch">Buscar contato</label><input id="contactSearch" autocomplete="off" placeholder="Nome ou ID">
-      <div id="contactList">${contactRows()}</div>
+      <label for="contactSearch">Buscar contato salvo</label><input id="contactSearch" type="search" autocomplete="off" placeholder="Digite o nome ou o ID">
+      <div id="contactList" aria-live="polite">${contactRows()}</div>
       <form data-submit="contactTransfer"><label for="contactId">ID do usuário de destino</label>
       <input id="contactId" required autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="64" placeholder="64 letras e números">
       <label for="contactValue">Valor a enviar (R$)</label><input id="contactValue" required inputmode="decimal" maxlength="24" placeholder="0,00">

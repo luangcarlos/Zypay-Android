@@ -2685,6 +2685,52 @@ button:active:not(:disabled):not(.eye) {
 #zyProcessing .zy-close {
   margin-top: 16px;
 }
+/* --- Contatos salvos (Transferir para um contato): só aparecem depois da busca --- */
+.contact-list {
+  list-style: none;
+  margin: 8px 0 12px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.contact-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+}
+.contact-row + .contact-row {
+  border-top: 1px solid var(--line);
+}
+.contact-row .payee-icon {
+  width: 36px;
+  height: 36px;
+  font-size: 15px;
+}
+.contact-info {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.contact-info b,
+.contact-info small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contact-info small {
+  color: var(--muted);
+}
+.contact-row button {
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+.contact-row .market-outline {
+  min-height: 36px;
+  padding: 0 12px;
+}
 @keyframes zySpin {
   to {
     transform: rotate(360deg);
