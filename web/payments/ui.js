@@ -16,6 +16,7 @@ import qrcode from './vendor/qrcode-generator/qrcode.js';
 import { hasSession,overDaily,dailyMessage } from '../auth/accounts.js';
 import { Action, State, escrowAddress, minBond, tradeTerms } from './escrow.js';
 import { receiptPdf } from './pdf.js';
+import { authorizeTitle } from './escrow-desk.js';
 import { esc, line, button, flow, TEXT } from '../pwa/kit.js';
 
 const $ = id=>document.getElementById(id);
@@ -410,7 +411,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       // Mediador: a instituição segura o PIX até a aprovação manual (evento crítico do Asaas ou
       // aprovação pendente na Woovi). Uma notificação por negociação, com o prazo do escrow.
       .concat((engine.state.escrows||[]).filter(t=>!t.done && !t.failed && t.role==='mediator' && t.authorize && !t.end).map(t=>
-        [kindName(t)+' · Aprove o PIX na instituição','A instituição pede aprovação manual'+
+        [kindName(t)+' · '+authorizeTitle(t.authorizeKind),'A instituição pede aprovação manual'+
           (t.chain?.payBy ? '. Prazo até '+when(t.chain.payBy*1000) : ''),paired(t.gross,t.price),false,'authorize',t]));
   }
   function expiredNotes() {

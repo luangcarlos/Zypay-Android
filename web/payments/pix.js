@@ -155,7 +155,15 @@ export async function bank(owner, expected) {
     // aprovação manual da conta. Asaas: status AWAITING_CRITICAL_ACTION_AUTHORIZATION
     // (evento crítico, autorizado só com Token SMS/APP no painel ou app do Asaas; a API
     // pública não tem rota para aprovar). Woovi: o pagamento continua CREATED depois do
-    // payment/approve (aprovação pendente no painel); a ordem decide após quanto tempo avisar.
+    // payment/approve; o motor aprova de novo pela API (approve) antes de avisar o mediador.
+    // Woovi: aprova de novo pela API um pagamento já criado e aprovado que segue CREATED.
+    // Mesmo correlationID: não cria outro PIX.
+    async approve(correlationID,cents,code) {
+      check(w,unavailable);
+      const approved=await call('payment/approve',{correlationID});
+      check(approved.payment?.correlationID===correlationID && approved.payment.value===cents &&
+        (!approved.payment.qrCode || approved.payment.qrCode===code),unavailable);
+    },
     async paid(ref,cents,code,info) {
       if (w) {
         const {payment,transaction} = await call('payment/'+encodeURIComponent(ref));
