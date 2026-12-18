@@ -13,8 +13,6 @@ import { mountIntegrations, unmountIntegrations } from './integrations/ui.js';
 import { startChecks, stopChecks, hasPaymentLink } from './integrations/service.js';
 import { homeStore,subscribe } from './integrations/store.js';
 import { paymentUI, detector } from './payments/ui.js';
-import { mountTestnet } from './payments/testnet-ui.js';
-import { deployerNode, deployEscrow, deployQuote } from './payments/escrow-deploy.js';
 import { externalKey, sweepQuote, signSweep, sweepReceipt, publish } from './payments/celo.js';
 import { addressOf } from './auth/wallet.js';
 import { usdc } from './payments/rules.js';
@@ -600,9 +598,8 @@ function settingsSelect(t) {
 
 function settingsExtra() {
   if (settingsTab === 'P2P') {
-    queueMicrotask(()=>{p2p.render();trustPanel(access.account,confirmTrust);
-      mountTestnet($('tnPanel'),{engine:payments.engine,toast:toastVisual,account:access.account});});
-    return p2pBody().replace(/<\/div>$/,'<div id="tnPanel"></div></div>');
+    queueMicrotask(()=>{p2p.render();trustPanel(access.account,confirmTrust);});
+    return p2pBody();
   }
   const copy = id =>
     `<button type="button" class="secondary" aria-label="Copiar" data-action="settingsCopy|${id}">${ico('copy')}</button>`;
@@ -637,32 +634,9 @@ await api.receber(1500, 'pedido-001')
 await api.transacao(id)</pre><a href="./API.md" target="_blank" rel="noopener noreferrer">Documentação da API</a></details>`)}
     </div>`;
 }
-// Publicação única do contrato de escrow na rede principal (só no nó do dono do projeto).
-function mountDeploy() {
-  const box=document.createElement('section');
-  box.className='panel settings-panel';
-  box.innerHTML=`<h3>Publicar o contrato de escrow na Celo</h3>
-    <p class="settings-note">Publica o ZypayEscrow na rede principal com a sua carteira Zypay. O gás é pago em USDC. Não há comissão e nenhum outro valor sai da carteira.</p>
-    ${access.account.protected?field('deploySecond','Senha de transações','Confirme sua senha de transações','password'):''}
-    <div class="p2p-actions"><button class="secondary" id="deployQuote">Consultar custo</button><button class="primary" id="deployRun">Publicar contrato</button></div>
-    <pre id="deployLog" class="p2p-log" style="white-space:pre-wrap;word-break:break-all" aria-live="polite"></pre>`;
-  $('settingsContent').appendChild(box);
-  const out=msg=>{$('deployLog').textContent+=msg+'\n';};
-  $('deployQuote').onclick=async()=>{
-    try {const q=await deployQuote(access.account);out(`Custo máximo: ${(q.cost/1e6).toFixed(6)} USDC. Saldo: ${(q.available/1e6).toFixed(6)} USDC. Endereço previsto: ${q.address}`);}
-    catch(err){out('Erro: '+err.message);}
-  };
-  $('deployRun').onclick=async()=>{
-    $('deployRun').disabled=true;
-    try {const r=await deployEscrow(access.account,window.ZypayP2P.getState().id,$('deploySecond')?.value,out);
-      out(`Publicado.\nContrato: ${r.address}\nTransação: ${r.hash}\n\nCopie e envie para o Claude.`);}
-    catch(err){out('Erro: '+err.message);$('deployRun').disabled=false;}
-  };
-}
 function settingsHydrate() {
   if ($('integrations') && access.active()) mountIntegrations($('integrations'), access, ico);
   if ($('walletAddress')) $('walletAddress').value = access.account.address;
-  if ($('walletAddress') && window.ZypayP2P.getState().id === deployerNode) mountDeploy();
   if ($('apiHost')) hydrateApi();
 }
 async function settingsCopy(id) {
@@ -1214,7 +1188,14 @@ function walletPanel(panel, copy, status) {
        ${field('transactionNew','Nova senha de transações','8 a 128 caracteres','password')}
        ${field('transactionConfirm','Repita a nova senha','Repita a senha','password')}
        <p class="error" role="alert" id="transactionError"></p>
-       <button class="primary">Salvar senha de transações</button></form></details>`;
+       <button class="primary">Salvar senha de transações</button></form>
+       ${access.account.protected?`<form data-submit="removeTransactionPassword" autocomplete="off" class="remove-transaction">
+       <h4>Remover senha de transações</h4>
+       <p>Sem ela, transferências de até R$ 50 seguem sem pedir senha extra. Valores acima de R$ 50 ficam bloqueados até você cadastrar uma nova senha.</p>
+       ${field('removeTransactionLogin','Senha da conta','Confirme sua senha','password')}
+       ${field('removeTransactionOld','Senha de transações atual','Senha atual','password')}
+       <p class="error" role="alert" id="removeTransactionError"></p>
+       <button class="primary danger">Remover senha de transações</button></form>`:''}</details>`;
   const details = `${body}
     <p class="settings-note">Guarde uma cópia segura da chave privada antes de receber valores. Quem tiver essa chave poderá movimentar seus ativos.</p>${status}`;
   return `<div class="settings-stack">${panel('USDC - Celo', details)}${access.account.address===null?'':panel('Importar de carteira externa',sweepForm())}</div>`;
@@ -1399,6 +1380,7 @@ const forms = {
   confirmWallet,
   sweepWallet,
   setTransactionPassword:()=>access.change('transaction',()=>{settingsSelect('Carteira');toastVisual('Senha de transações salva.');}),
+  removeTransactionPassword:()=>access.change('removeTransaction',()=>{settingsSelect('Carteira');toastVisual('Senha de transações removida.');}),
   ...payments.forms,
   reviewPayment: () => payments.review(method),
   submitReceiveAmount: payments.receive,
