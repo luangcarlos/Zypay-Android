@@ -135,7 +135,9 @@ jobs:
           export ZY_TEST_KEYSTORE="$RUNNER_TEMP/teste.jks"
           umask 077
           printf '%s' "$ZY_TEST_KEYSTORE_BASE64" | base64 -d > "$ZY_TEST_KEYSTORE"
-          ./gradlew --no-daemon assembleDebug
+          # Código de versão crescente a cada publicação: o aplicativo instalado compara com o rótulo do
+          # arquivo no release para avisar que há versão nova (1000 + número da execução > version.txt).
+          ./gradlew --no-daemon -PzyVersion="$((GITHUB_RUN_NUMBER + 1000))" assembleDebug
           rm -f "$ZY_TEST_KEYSTORE"
           node verify.mjs --test-key
 
@@ -145,10 +147,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="teste-$(sha256sum web/p2p/release.json | cut -c1-12)"
+          # O rótulo "Zypay 1.0.N" é o que o aviso de atualização do aplicativo lê.
+          asset="Zypay.apk#Zypay 1.0.$((GITHUB_RUN_NUMBER + 1000))"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$tag" Zypay.apk --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$tag" "$asset" --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$tag" Zypay.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
               --title "Zypay para Android $tag" \
               --notes "APK de testes gerado pelo CI a partir de $GITHUB_SHA. Não homologado para valores reais."
           fi

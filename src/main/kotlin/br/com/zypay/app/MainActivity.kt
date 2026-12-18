@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.nfc.NdefMessage
 import android.nfc.NdefRecord
@@ -63,6 +64,12 @@ class MainActivity : Activity() {
     private var remaining=0L
     private var output: OutputStream?=null
     @Volatile private var token=""
+    private var updater: Updater?=null
+    private var lastUpdateCheck=0L
+    private var update: Policy.Update?=null
+    private var dismissedUpdate=0
+    private var updateBar: View?=null
+    private var updateText: TextView?=null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(state: Bundle?) {
@@ -168,6 +175,11 @@ class MainActivity : Activity() {
         val root=FrameLayout(this)
         root.addView(web)
         shield=lockScreen().also { root.addView(it) }
+        updateBar=updateBanner().also {
+            root.addView(it,FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM).apply { setMargins(dp(12),0,dp(12),dp(84)) })
+        }
+        updater=Updater(installedVersion())
         setContentView(fitSystemBars(root))
         web.loadUrl(START)
         if(!guard.secure) Toast.makeText(this,"Configure um bloqueio de tela no Android para proteger a carteira.",Toast.LENGTH_LONG).show()
@@ -204,6 +216,73 @@ class MainActivity : Activity() {
         addView(TextView(this@MainActivity).apply { this.text=text;textSize=18f;gravity=Gravity.CENTER;setTextColor(Color.rgb(30,30,50)) })
         addView(Button(this@MainActivity).apply { this.text=action;setOnClickListener { onClick() } })
     }
+    private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
+    @Suppress("DEPRECATION")
+    private fun installedVersion():Long = runCatching {
+        val info=packageManager.getPackageInfo(packageName,0)
+        if(android.os.Build.VERSION.SDK_INT>=28) info.longVersionCode else info.versionCode.toLong()
+    }.getOrDefault(Long.MAX_VALUE)
+    // Aviso de versão nova do APK, no mesmo estilo do aviso da PWA. "Atualizar" abre o download do APK
+    // no navegador; o Android instala por cima, mantendo os dados, porque a chave de assinatura é a mesma.
+    private fun updateBanner()=LinearLayout(this).apply {
+        orientation=LinearLayout.HORIZONTAL
+        gravity=Gravity.CENTER_VERTICAL
+        visibility=View.GONE
+        isClickable=true
+        filterTouchesWhenObscured=true
+        elevation=dp(6).toFloat()
+        setPadding(dp(14),dp(10),dp(8),dp(10))
+        background=GradientDrawable().apply { cornerRadius=dp(12).toFloat();setColor(Color.rgb(79,14,198)) }
+        updateText=TextView(this@MainActivity).apply {
+            text="Nova versão do Zypay disponível."
+            textSize=14f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface,android.graphics.Typeface.BOLD)
+        }
+        addView(updateText,LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
+        addView(TextView(this@MainActivity).apply {
+            text="Depois"
+            textSize=14f
+            setTextColor(Color.WHITE)
+            setPadding(dp(10),dp(10),dp(10),dp(10))
+            setOnClickListener { dismissedUpdate=update?.version?:0;hideUpdate() }
+        })
+        addView(Button(this@MainActivity).apply {
+            text="Atualizar"
+            isAllCaps=false
+            setTextColor(Color.rgb(79,14,198))
+            setTypeface(typeface,android.graphics.Typeface.BOLD)
+            background=GradientDrawable().apply { cornerRadius=dp(10).toFloat();setColor(Color.WHITE) }
+            minHeight=dp(40);minimumHeight=dp(40)
+            setPadding(dp(16),0,dp(16),0)
+            setOnClickListener { openUpdate() }
+        },LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,dp(40)))
+    }
+    private fun checkUpdate() {
+        val now=SystemClock.elapsedRealtime()
+        if(!Policy.updateDue(lastUpdateCheck,now)) return
+        lastUpdateCheck=now
+        updater?.check { found -> runOnUiThread {
+            if(isDestroyed || found==null) return@runOnUiThread
+            update=found
+            showUpdate()
+        } }
+    }
+    private fun showUpdate() {
+        val found=update?:return
+        if(locked || found.version==dismissedUpdate) return
+        updateText?.text="Nova versão do Zypay disponível (1.0."+found.version+")."
+        updateBar?.visibility=View.VISIBLE
+    }
+    private fun hideUpdate() { updateBar?.visibility=View.GONE }
+    private fun openUpdate() {
+        val found=update?:return
+        if(locked || !Policy.updateUrl(found.url)) return
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(found.url)).addCategory(Intent.CATEGORY_BROWSABLE))
+            Toast.makeText(this,"Quando o download terminar, abra o arquivo e toque em Atualizar. Seus dados continuam no aparelho.",Toast.LENGTH_LONG).show()
+        }.onFailure { Toast.makeText(this,"Não foi possível abrir o download da nova versão.",Toast.LENGTH_LONG).show() }
+    }
     private fun lockScreen()=message("Zypay bloqueado","Desbloquear") { unlock() }.apply {
         visibility=View.GONE
         isClickable=true
@@ -214,6 +293,7 @@ class MainActivity : Activity() {
         stopNfc()
         camera?.deny();camera=null
         web.visibility=View.INVISIBLE
+        hideUpdate()
         shield?.visibility=View.VISIBLE
         unlock()
     }
@@ -223,6 +303,7 @@ class MainActivity : Activity() {
                 lockState.unlocked()
                 shield?.visibility=View.GONE
                 web.visibility=View.VISIBLE
+                showUpdate()
             }
         }
     }
@@ -399,6 +480,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         lock()
+        if(::web.isInitialized) checkUpdate()
     }
     override fun onStart() {
         super.onStart()
@@ -424,6 +506,7 @@ class MainActivity : Activity() {
         KeepAliveService.exit=null
         io.execute {closeSave()};io.shutdown()
         vault.shutdown()
+        updater?.shutdown()
         if(::web.isInitialized) web.destroy()
         super.onDestroy()
     }

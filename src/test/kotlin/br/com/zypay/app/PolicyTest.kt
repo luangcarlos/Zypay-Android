@@ -128,4 +128,44 @@ class PolicyTest {
         assertFalse("encerrar a sessão funciona bloqueado", Policy.needsUnlocked("session"))
         assertTrue(Policy.WAKE_LIMIT_MS in 1L..(6 * 60 * 60 * 1000L))
     }
+
+    private val apk = "https://github.com/luangcarlos/Zypay-Android/releases/download/teste-0123456789ab/Zypay.apk"
+
+    @Test fun readsUpdateLabel() {
+        assertEquals(1061, Policy.updateVersion("Zypay 1.0.1061"))
+        assertNull(Policy.updateVersion("Zypay 1.0.x"))
+        assertNull(Policy.updateVersion("Zypay 2.0.10"))
+        assertNull(Policy.updateVersion(null))
+        assertNull(Policy.updateVersion("Zypay 1.0.9999999999"))
+    }
+
+    @Test fun acceptsOnlyRepositoryApk() {
+        assertTrue(Policy.updateUrl(apk))
+        assertTrue(Policy.updateUrl("https://github.com/luangcarlos/Zypay-Android/releases/download/v1.2.3/Zypay.apk"))
+        assertFalse(Policy.updateUrl("https://github.com/outro/Zypay-Android/releases/download/teste-0123456789ab/Zypay.apk"))
+        assertFalse(Policy.updateUrl("http://github.com/luangcarlos/Zypay-Android/releases/download/teste-0123456789ab/Zypay.apk"))
+        assertFalse(Policy.updateUrl("https://github.com/luangcarlos/Zypay-Android/releases/download/../x/Zypay.apk"))
+        assertFalse(Policy.updateUrl(apk.replace("Zypay.apk", "Outro.apk")))
+        assertFalse(Policy.updateUrl(apk + "?x=1"))
+    }
+
+    @Test fun picksNewestPublishedApk() {
+        val older = Policy.Release(false, "Zypay.apk", "Zypay 1.0.1059", apk)
+        val newer = Policy.Release(false, "Zypay.apk", "Zypay 1.0.1061", apk.replace("0123456789ab", "ba9876543210"))
+        val draft = Policy.Release(true, "Zypay.apk", "Zypay 1.0.1099", apk)
+        val foreign = Policy.Release(false, "Zypay.apk", "Zypay 1.0.1099", "https://evil.example/Zypay.apk")
+        val unlabeled = Policy.Release(false, "Zypay.apk", null, apk)
+        val list = listOf(older, newer, draft, foreign, unlabeled)
+        assertEquals(Policy.Update(1061, newer.url!!), Policy.pickUpdate(list, 1059))
+        assertEquals(Policy.Update(1061, newer.url!!), Policy.pickUpdate(list, 55))
+        assertNull(Policy.pickUpdate(list, 1061))
+        assertNull(Policy.pickUpdate(listOf(unlabeled, draft), 55))
+    }
+
+    @Test fun checksUpdatesPeriodically() {
+        assertTrue(Policy.updateDue(0, 1000))
+        assertFalse(Policy.updateDue(1000, 1000 + Policy.UPDATE_EVERY_MS - 1))
+        assertTrue(Policy.updateDue(1000, 1000 + Policy.UPDATE_EVERY_MS))
+        assertTrue(Policy.updateDue(5000, 1000))
+    }
 }
