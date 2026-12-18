@@ -157,3 +157,45 @@ jobs:
               --notes "APK de testes gerado pelo CI a partir de $GITHUB_SHA. Não homologado para valores reais."
           fi
           echo "Publicado: https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/Zypay.apk"
+
+      # Repositório F-Droid próprio: https://raw.githubusercontent.com/luangcarlos/Zypay-Android/fdroid/repo
+      # O índice é assinado com a mesma chave fixa de testes (impressão digital SHA-256 BCDE253A…7C39), então o
+      # app instalado pelo F-Droid e o baixado do release se atualizam um sobre o outro. A branch "fdroid" é
+      # recriada a cada publicação com um único commit (só a versão mais recente), para não crescer.
+      - name: Atualizar o repositório F-Droid
+        if: env.HAS_KEY == 'true'
+        env:
+          ZY_TEST_KEYSTORE_BASE64: ${{ secrets.ZY_TEST_KEYSTORE_BASE64 }}
+          ZY_TEST_KEYSTORE_PASSWORD: ${{ secrets.ZY_TEST_KEYSTORE_PASSWORD }}
+          ZY_TEST_KEY_ALIAS: ${{ secrets.ZY_TEST_KEY_ALIAS }}
+          ZY_TEST_KEY_PASSWORD: ${{ secrets.ZY_TEST_KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m pip install --quiet --user fdroidserver==2.4.6
+          work="$RUNNER_TEMP/fdroid"
+          rm -rf "$work"
+          mkdir -p "$work/repo"
+          cp -r fdroid/metadata "$work/"
+          cp src/main/res/drawable/icon.png "$work/icon.png"
+          mkdir -p "$work/metadata/br.com.zypay.app.teste/pt-BR"
+          cp src/main/res/drawable/icon.png "$work/metadata/br.com.zypay.app.teste/pt-BR/icon.png"
+          cp Zypay.apk "$work/repo/br.com.zypay.app.teste_$((GITHUB_RUN_NUMBER + 1000)).apk"
+          umask 077
+          printf '%s' "$ZY_TEST_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/repo.jks"
+          { cat fdroid/config.yml
+            echo "keystore: $RUNNER_TEMP/repo.jks"
+            echo "apksigner: $ANDROID_HOME/build-tools/$ZY_BUILD_TOOLS/apksigner"
+          } > "$work/config.yml"
+          umask 022
+          ( cd "$work" && "$HOME/.local/bin/fdroid" update --pretty ) || { rm -f "$RUNNER_TEMP/repo.jks"; exit 1; }
+          rm -f "$RUNNER_TEMP/repo.jks" "$work/config.yml"
+          test -s "$work/repo/index-v1.jar" && test -s "$work/repo/entry.jar"
+          cd "$work"
+          rm -rf tmp
+          printf '# Repositório F-Droid do Zypay\n\nAdicione no F-Droid: https://raw.githubusercontent.com/%s/fdroid/repo\n' "$GITHUB_REPOSITORY" > README.md
+          git init -q -b fdroid
+          git add repo metadata README.md
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "F-Droid: Zypay 1.0.$((GITHUB_RUN_NUMBER + 1000)) ($GITHUB_SHA)"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" fdroid
+          echo "Repositório F-Droid: https://raw.githubusercontent.com/$GITHUB_REPOSITORY/fdroid/repo"

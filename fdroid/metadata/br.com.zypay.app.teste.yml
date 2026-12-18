@@ -1,0 +1,18 @@
+Categories:
+  - Money
+AuthorName: Zypay
+WebSite: https://zypay.com.br
+SourceCode: https://github.com/luangcarlos/Zypay-Android
+IssueTracker: https://github.com/luangcarlos/Zypay-Android/issues
+Changelog: https://github.com/luangcarlos/Zypay-Android/releases
+
+Name: Zypay
+Summary: Pague e receba em USDC na Celo e via PIX, com autocustódia
+Description: |-
+  O Zypay é uma carteira de autocustódia para pagar e receber em USDC na rede Celo
+  e converter para PIX com mediadores da própria rede. As chaves ficam só no seu aparelho
+  e as mensagens trafegam ponto a ponto por WebRTC, com bootstraps que qualquer pessoa
+  pode hospedar.
+
+  Esta é a edição de testes (br.com.zypay.app.teste), publicada automaticamente a cada
+  nova versão. Faça uma cópia cifrada da carteira antes de migrar de aparelho.

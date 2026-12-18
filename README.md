@@ -41,6 +41,16 @@ pnpm test                                 # ponte React ↔ Kotlin no Chromium c
 
 O GitHub Actions (`.github/workflows/android.yml`) valida o Gradle Wrapper, roda os testes, compila o APK de testes, executa `verify.mjs` e publica o APK como artefato. Em tags `v*` gera o APK de produção com os segredos `ZY_KEYSTORE_BASE64`, `ZY_KEYSTORE_PASSWORD`, `ZY_KEY_ALIAS` e `ZY_KEY_PASSWORD`.
 
+## F-Droid
+
+O APK de testes também é distribuído por um repositório F-Droid próprio, atualizado pelo CI a cada push na `main` (job `publish`). No aplicativo F-Droid, abra Configurações → Repositórios → **+** e adicione:
+
+```
+https://raw.githubusercontent.com/luangcarlos/Zypay-Android/fdroid/repo?fingerprint=BCDE253A41910B64BBACD29FBB7F02E80278A8DCA5447891B18F44F7D01F7C39
+```
+
+O índice é assinado com a mesma chave fixa da edição de testes, então o app instalado pelo F-Droid e o baixado do GitHub Releases se atualizam um sobre o outro. A branch `fdroid` é recriada a cada publicação com só a versão mais recente. A configuração (sem segredos) e a descrição da loja ficam em `fdroid/`.
+
 ## Atualizações
 
 **Aviso no aplicativo.** Ao abrir e a cada 6 horas de uso, o APK consulta a API pública do GitHub Releases deste repositório. Se houver um `Zypay.apk` com código de versão maior que o instalado, mostra a barra "Nova versão do Zypay disponível" com o botão Atualizar, que abre o download do APK no navegador; o Android instala por cima e mantém os dados. O código de versão vem do rótulo do arquivo no release (`Zypay 1.0.N`), que o CI grava ao publicar com `N = 1000 + número da execução`. Só são aceitos endereços `https://github.com/luangcarlos/Zypay-Android/releases/download/…/Zypay.apk`. A barra não aparece com o aplicativo bloqueado.
