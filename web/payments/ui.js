@@ -271,7 +271,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     add('Valor por unidade USDC',rate ? price(rate) : '');
     if (o.balanceBefore!==undefined) add('Saldo USDC antes',usdc(o.balanceBefore));
     if (o.balance!==undefined) add('Saldo USDC após a transferência',usdc(o.balance));
-    add('Contrato escrow',esc0 ? (o.chainEscrow||escrowAddress()||'') : 'Sem escrow (envio direto na Celo)');
+    add('Contrato escrow',esc0 ? (o.contract||o.chainEscrow||escrowAddress()||'') : 'Sem escrow (envio direto na Celo)');
     if (esc0) add('Caução do mediador',usdc(o.chain?.bond||minBond(o.gross)));
     const hashes=o.txs?.length && esc0 ? o.txs : o.hashes||[];
     hashes.forEach((h,i)=>add(hashes.length>1 ? 'Transação na Celo '+(i+1) : 'Transação na Celo',typeof h==='string' ? h : h?.hash));
@@ -355,6 +355,13 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     const list = [...engine.state.orders.filter(o=>pending(o) && !(live && old(o)) && !(o.contact && !o.peer)),...(engine.state.escrows||[]).filter(pending)];
     return list.length ? `<section class="panel"><h3>Em andamento</h3>${list.map(o=>
       btn('showOrder|'+o.id,kindName(o)+' · '+esc(status(o))+(o.api?' · API':''),'secondary')).join('')}</section>`:'';
+  }
+  // Contestações abertas viram notificação (uma por negociação) com o caminho para concluir.
+  function disputeNotes() {
+    if (!engine) return [];
+    return (engine.state.escrows||[]).filter(t=>!t.done && !t.failed && t.chain?.state===State.Disputed).map(t=>
+      [kindName(t)+' · Contestação aberta',(t.role==='client' && t.kind==='receivePix' ? 'Pague o código novo para concluir' : 'Prazo')+
+        (t.chain.resolveBy ? ' até '+when(t.chain.resolveBy*1000) : ''),paired(t.gross,t.price),t.role==='client','dispute',t]);
   }
   function expiredNotes() {
     if (!engine) return [];
@@ -691,22 +698,31 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       row(payer?'Taxas cobradas (comissão de 0,5% no contrato)':'Comissão de 0,5% (paga pela outra parte)',value(fee(o.gross)));
     if (o.balanceBefore!==undefined) html+=row('Saldo USDC antes',usdc(o.balanceBefore));
     if (o.balance!==undefined) html+=row('Saldo USDC após a transferência',usdc(o.balance));
-    html+=row('Caução do mediador',value(c.bond||minBond(o.gross)))+row('Contrato escrow',escrowAddress()||'')+row('Nó',o.peer);
+    html+=row('Caução do mediador',value(c.bond||minBond(o.gross)))+row('Contrato escrow',o.contract||escrowAddress()||'')+row('Nó',o.peer);
+    if (c.resolveBy && st===State.Disputed) html+=row('Prazo da contestação',when(c.resolveBy*1000));
     if (c.payBy && st===State.Funded) html+=row(o.kind==='receivePix'?'Prazo para o PIX':'Prazo para o mediador pagar',when(c.payBy*1000));
     if (c.releaseBy && st>=State.Paid && !o.done) html+=row('Prazo para liberar ou contestar',when(c.releaseBy*1000));
     if (o.end) html+=row('Identificador PIX',o.end);
     for (const h of o.txs||[]) html+=row('Transação na Celo',h);
     if (o.done) html+=row('Conclusão',when(o.done));
     const open=!o.done && !o.failed;
+    const v2=!!c.disputeWindow;
     if (open && client && o.kind==='receivePix' && st===State.Funded && !o.pending && o.code) {
-      html+='<p>O USDC já está travado no contrato. O mediador libera assim que o PIX cair na instituição dele. Se ele não liberar, marque o PIX como pago: sem liberação em 6 h, você resgata o USDC e a caução.</p>'+
+      html+=(v2 ? '<p>O USDC já está travado no contrato. Quando o PIX cair na instituição do mediador, o USDC é liberado sozinho. Se o PIX não cair no prazo, abre-se uma contestação e você recebe um código novo.</p>' :
+        '<p>O USDC já está travado no contrato. O mediador libera assim que o PIX cair na instituição dele. Se ele não liberar, marque o PIX como pago: sem liberação em 6 h, você resgata o USDC e a caução.</p>')+
         codeBox(o.code,'PIX Copia e Cola');
+    }
+    // Contestação da v2: os dados para concluir (código novo) e a opção de desistir.
+    if (open && client && o.kind==='receivePix' && st===State.Disputed && c.unpaid) {
+      html+='<p class="error">Contestação aberta: o mediador não recebeu o PIX no prazo. Para concluir, pague o código abaixo até '+when(c.resolveBy*1000)+
+        '. Quando a instituição confirmar, o USDC é liberado sozinho. Sem pagamento até lá, o USDC volta ao mediador.</p>'+
+        (o.disputeCode ? codeBox(o.disputeCode,'PIX Copia e Cola para concluir') : '<p>Buscando o código novo com o mediador…</p>');
     }
     if (open && client && o.kind==='payPix' && st<=State.Open) html+='<p>A caução do mediador está travada no contrato. Ao transferir, o seu USDC fica no escrow até o PIX ser pago. Sem PIX pago em 30 min, ele volta com a caução.</p>';
     if (open && client && o.kind==='payPix' && st===State.Paid) html+='<p>O mediador informou o PIX pago. Confira com quem recebeu. Sem contestação em 6 h, o USDC vai ao mediador.</p>';
     const acts=[];
-    if (open && client && o.kind==='receivePix' && st===State.Funded && !o.pending) acts.push(['escrowAct|'+Action.MarkPaid,'Já pagaram: marcar PIX como pago','secondary']);
-    if (open && client && o.kind==='receivePix' && st===State.Disputed) acts.push(['escrowAct|'+Action.Cancel,'Desistir e devolver o USDC ao mediador','link']);
+    if (open && client && o.kind==='receivePix' && st===State.Funded && !o.pending && !v2) acts.push(['escrowAct|'+Action.MarkPaid,'Já pagaram: marcar PIX como pago','secondary']);
+    if (open && client && o.kind==='receivePix' && st===State.Disputed) acts.push([v2?'escrowGiveUp':'escrowAct|'+Action.Cancel,'Desistir e devolver o USDC ao mediador','link']);
     if (open && client && o.kind==='payPix' && [State.Paid,State.Disputed].includes(st)) acts.push(['escrowAct|'+Action.Release,'PIX recebido: liberar o USDC']);
     if (open && client && o.kind==='payPix' && st===State.Paid) acts.push(['escrowAct|'+Action.Dispute,'Contestar: o PIX não chegou','secondary']);
     if (open && !client && o.kind==='receivePix' && st===State.Disputed) acts.push(['escrowAct|'+Action.Release,'Liberar o USDC mesmo assim','secondary']);
@@ -931,7 +947,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     },ok=>{if(ok){$('marketQty').form.reset();$('marketTotal').textContent=brl(0);toast('Oferta publicada.');}
       if ($('payError')) $('payError').textContent='';});
   }
-  return {start,end,leave,review,receivePage,receive,pendingHtml,expiredNotes,offersHtml,offerGo,pixAvailability,marketReview,receipt,shareReceipt,
+  return {start,end,leave,review,receivePage,receive,pendingHtml,expiredNotes,offersHtml,offerGo,pixAvailability,marketReview,receipt,shareReceipt,disputeNotes,
     engine:()=>engine,
     balance:async()=>balance(access.account.address),
     valuation(amount,lastPrice) {
@@ -972,6 +988,12 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
           [Action.Cancel]:'O USDC volta para o outro lado. Não dá para desfazer.',[Action.MarkPaid]:'Confirme que quem pagou já fez o PIX. Se o mediador não liberar em 6 h, você resgata o USDC e a caução.'};
         if (!o?.escrow || !await ask('Confirmar?',texts[n]||'','Confirmar') || current!==o) return;
         execute(e=>e.escrow.act(o,n,second),()=>show(o));
+      },
+      escrowGiveUp:async()=>{
+        const o=current, second=$('escrowSecond')?.value;
+        if ($('escrowSecond')) $('escrowSecond').value='';
+        if (!o?.escrow || !await ask('Desistir da contestação?','O USDC volta ao mediador. Só faça isso se o PIX não foi e não será pago.','Desistir') || current!==o) return;
+        execute(e=>e.escrow.giveUp(o,second),()=>show(o));
       },
       escrowRefresh:()=>{const o=current;execute(e=>e.escrow.step(o),()=>show(o));},
       cancelQueuedPix:()=>{
