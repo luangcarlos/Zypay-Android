@@ -898,12 +898,18 @@ function movementDetail(i) {
     `<button class="link back" data-action="navigate|${back}">${ico('back')} Voltar</button><section class="panel"><div class="receipt-brand">Zypay</div><div class="visual-status"><span class="success">${ico('check')}</span><h2>${t[0]}</h2><strong style="font-size:30px">${t[2]}</strong>${transactionStatus(t)}</div>${[
       ['Data e horário', t[1]],
       ['Identificação', t[5].id],
+      ...(t[5].escrow ? [
+      ['Origem', t[5].kind === 'receivePix' ? t[5].mediator : t[5].client],
+      ['Destino', t[5].kind === 'receivePix' ? t[5].client : t[5].mediator],
+      ['Contrato de escrow', t[5].chainEscrow || ''],
+      ['Transações', (t[5].txs || []).join(' ') || 'Nenhuma nesta carteira'],
+      ['Moeda', 'USDC - Celo']] : [
       ['Origem', t[5].agreement.data.from],
       ['Destino', t[5].agreement.data.to],
       ...((t[5].plan?.limits.length||t[5].hashes.length)===3 ? [['Teste',t[5].hashes[0]]] : []),
       ['Envio', t[5].stopped ? 'Interrompido após o teste' : t[5].hashes[(t[5].plan?.limits.length||t[5].hashes.length)-2]||'Aguardando assinatura'],
       ['Comissão', t[5].hashes[(t[5].plan?.limits.length||t[5].hashes.length)-1]||'Não enviada'],
-      ['Moeda', 'USDC - Celo']
+      ['Moeda', 'USDC - Celo']])
     ]
       .map(([a, b]) => `<div class="review-line"><span>${a}</span><b style="overflow-wrap:anywhere;max-width:68%">${b}</b></div>`)
       .join(
@@ -915,7 +921,7 @@ function movementDetail(i) {
 async function shareMovement(id) {
   const t = movements.find(item=>item[5].id===id);
   if (!t || !t[5].done) return toastVisual('Aguarde a conclusão da transferência.',false);
-  const text = ['Zypay',t[0],t[2],t[1],t[5].id,...t[5].hashes].join(' | ');
+  const text = ['Zypay',t[0],t[2],t[1],t[5].id,...(t[5].hashes || t[5].txs || [])].join(' | ');
   try {
     if (navigator.share) await navigator.share({ title: 'Comprovante Zypay', text });
     else {

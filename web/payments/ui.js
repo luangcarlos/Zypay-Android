@@ -8,6 +8,7 @@ import { elevated,pixLimit } from './risk.js';
 import { suspiciousVotes } from './witnesses.js';
 import qrcode from './vendor/qrcode-generator/qrcode.js';
 import { hasSession } from '../auth/accounts.js';
+import { Action, State, escrowAddress, minBond } from './escrow.js';
 
 const $ = id=>document.getElementById(id);
 const esc = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -143,6 +144,17 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       movements.push([kindName(o)+(o.sender?' · Débito máximo':' · Entrada'),when(o.created),
         (o.sender?'− ':'+ ')+paired(o.failed==='principal'?o.partial||0:amount,d.price||currentPrice(engine)?.price),!o.sender,o.failed?'failed':o.done?'done':'pending',o]);
     }
+    // Negociações com escrow: entram no extrato quando há valor travado ou já liquidado.
+    for (const t of engine.state.escrows||[]) {
+      if (!t.chain || t.chain.state<State.Funded && !t.done) continue;
+      const out=t.kind==='receivePix' ? t.role==='mediator' : t.role==='client';
+      const amount=t.role==='mediator' ? (t.kind==='receivePix' ? t.gross+fee(t.gross) : t.gross-fee(t.gross)) : t.gross;
+      const moved=!t.done || t.settled==='buyer';
+      t.chainEscrow=escrowAddress();
+      movements.push([kindName(t)+' · Escrow',when(t.created),(out?'− ':'+ ')+paired(moved?amount:0,t.price),!out,
+        t.failed?'failed':t.done?(t.settled==='buyer'?'done':'reversed'):'pending',t]);
+    }
+    movements.sort((a,b)=>b[5].created-a[5].created);
   };
   const sideFor = kind => kind==='payPix'?'Compra':'Venda';
   const liquidity = kind => { try { return engine?.liquidity(kind) || 0; } catch { return 0; } };
@@ -190,7 +202,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
   // vigiadas pelo motor (PIX atrasado ainda é liquidado), mas viram notificação apagável.
   function pendingHtml(live=false) {
     if (!engine) return `<p role="status">${esc(reason || 'Abrindo pagamentos. Se houver outra aba desta conta, use-a ou feche-a.')}</p>`;
-    const list = engine.state.orders.filter(o=>pending(o) && !(live && old(o)));
+    const list = [...engine.state.orders.filter(o=>pending(o) && !(live && old(o))),...(engine.state.escrows||[]).filter(pending)];
     return list.length ? `<section class="panel"><h3>Em andamento</h3>${list.map(o=>
       btn('showOrder|'+o.id,kindName(o)+' · '+esc(status(o))+(o.api?' · API':''),'secondary')).join('')}</section>`:'';
   }
@@ -253,7 +265,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       reason=err;
       if (!unlocked()) return;
       if (!engine) { update(); return; }
-      const v = e.state.orders.map(o=>o.id+status(o)).join()+'-'+(currentPrice(e)?.price||'');
+      const v = [...e.state.orders,...(e.state.escrows||[])].map(o=>o.id+status(o)).join()+'-'+(currentPrice(e)?.price||'');
       if (previous!==v) {
         history();
         refresh();
@@ -357,6 +369,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
   // Vale para Zypay e PIX (pagador, mediador que envia USDC e mediador que paga o PIX),
   // sempre com as regras do PIX no motor: teste mínimo, restante, saldo conferido e denúncia.
   function automatic(o) {
+    if (o?.escrow) return engine?.escrow?.canFund(o) && hasSession(access.account) ? 'escrowFund' : null;
     if (!o || o.api || o.done || o.failed || !engine || engine.apiPermit?.id===o.id || !hasSession(access.account)) return null;
     if (o.peer && !engine.canSettle(o)) return null;
     if (o.needsSigner) return 'resume';
@@ -433,6 +446,19 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         if (second===null) return;
       }
       const step=automatic(o);
+      if (step==='escrowFund') {
+        box.text('Travando o USDC no escrow…');
+        await e.escrow.fund(o,second);
+        const limit=Date.now()+10*60000;
+        while (!o.done && !o.failed && (o.chain?.state??0)<State.Paid && Date.now()<limit && e===engine) {
+          box.text(status(o));
+          await pause(5000);
+          await e.escrow.step(o).catch(err=>log(err.message));
+        }
+        if (o.done || (o.chain?.state??0)>=State.Paid) box.finish(true,status(o),()=>show(o));
+        else box.finish(true,'USDC travado no escrow. O mediador tem 30 min para pagar o PIX; se não pagar, o USDC volta com a caução dele.',()=>show(o));
+        return;
+      }
       if (step==='resume' || step==='payout') {
         box.text('Assinando…');
         await e.run(()=>step==='resume' ? e.resume(o,null,second) : e.payout(o,null,second));
@@ -471,10 +497,49 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
   }
   function prepare() {
     const o=current;
+    if (o?.escrow) return;
     queueMicrotask(()=>execute(e=>e.review(o),q=>show(o,q)));
+  }
+  // Negociação com escrow: QR (Receber PIX), Transferir (Pagar PIX), liberar ou contestar.
+  function showEscrow(o) {
+    if (o.id!==current?.id) shown='';
+    const c=o.chain||{}, st=c.state??0, value=n=>paired(n,o.price), client=o.role==='client';
+    let html=`<h2>${kindName(o)}</h2><p id="orderStatus" role="status">${esc(status(o))}</p>`;
+    html+=row('PIX',brl(o.cents))+row('Preço por USDC',price(o.price))+row('Valor',value(o.gross));
+    if (o.kind==='payPix') html+=row('Comissão de 0,5% (no contrato)',value(fee(o.gross)));
+    html+=row('Caução do mediador',value(c.bond||minBond(o.gross)))+row('Contrato de escrow',escrowAddress()||'')+row('Nó P2P',o.peer);
+    if (o.code) { try { const p=pixCode(o.code); html+=row('Nome no PIX',p.name)+row('Chave ou localização',p.key); } catch {} }
+    if (c.payBy && st===State.Funded) html+=row(o.kind==='receivePix'?'Prazo para o PIX':'Prazo para o mediador pagar',when(c.payBy*1000));
+    if (c.releaseBy && st>=State.Paid && !o.done) html+=row('Prazo para liberar ou contestar',when(c.releaseBy*1000));
+    if (o.end) html+=row('Identificador PIX',o.end);
+    for (const h of o.txs||[]) html+=row('Transação na Celo',h);
+    if (o.done) html+=row('Conclusão',when(o.done));
+    const open=!o.done && !o.failed;
+    if (open && client && o.kind==='receivePix' && st===State.Funded) {
+      html+='<p>O USDC já está travado no contrato. O mediador libera assim que o PIX cair na instituição dele. Se ele não liberar, marque o PIX como pago: sem liberação em 6 h, você resgata o USDC e a caução.</p>'+
+        codeBox(o.code,'PIX Copia e Cola');
+    }
+    if (open && client && o.kind==='payPix' && st<=State.Open) html+='<p>A caução do mediador está travada no contrato. Ao transferir, o seu USDC fica no escrow até o PIX ser pago. Sem PIX pago em 30 min, ele volta com a caução.</p>';
+    if (open && client && o.kind==='payPix' && st===State.Paid) html+='<p>O mediador informou o PIX pago. Confira com quem recebeu. Sem contestação em 6 h, o USDC vai ao mediador.</p>';
+    const acts=[];
+    if (open && client && o.kind==='receivePix' && st===State.Funded) acts.push(['escrowAct|'+Action.MarkPaid,'Já pagaram: marcar PIX como pago','secondary']);
+    if (open && client && o.kind==='receivePix' && st===State.Disputed) acts.push(['escrowAct|'+Action.Cancel,'Desistir e devolver o USDC ao mediador','link']);
+    if (open && client && o.kind==='payPix' && [State.Paid,State.Disputed].includes(st)) acts.push(['escrowAct|'+Action.Release,'PIX recebido: liberar o USDC']);
+    if (open && client && o.kind==='payPix' && st===State.Paid) acts.push(['escrowAct|'+Action.Dispute,'Contestar: o PIX não chegou','secondary']);
+    if (open && !client && o.kind==='receivePix' && st===State.Disputed) acts.push(['escrowAct|'+Action.Release,'Liberar o USDC mesmo assim','secondary']);
+    if (open && !client && o.kind==='payPix' && st===State.Disputed) acts.push(['escrowAct|'+Action.Cancel,'Desistir e devolver o USDC ao cliente','link']);
+    if (acts.length && access.account.protected) html+=field('escrowSecond','Senha de transações','Confirme sua senha de transações','password');
+    for (const [a,t,s] of acts) html+=btn(a,t,s);
+    if (automatic(o)) html+=btn('autoTransfer','Transferir');
+    if (open) html+=btn('escrowRefresh','Consultar andamento','secondary');
+    if (open) html+='<p role="alert" id="orderError">'+esc(o.error||'')+'</p>';
+    panel(html);
+    current=o;
+    quote=null;
   }
   function show(o,q=null) {
     if (!o) return;
+    if (o.escrow) return showEscrow(o);
     if (o.id!==current?.id) shown='';
     const d=o.agreement?.data;
     let html=`<h2>${kindName(o)}</h2><p id="orderStatus" role="status">${esc(status(o))}</p>`;
@@ -663,7 +728,16 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     actions:{
       cancelApi:()=>{engine.cancelApi();show(current);},
       enableNfc:()=>nfc(false),writeNfc:()=>nfc(true),
-      prepareOrder:prepare,autoTransfer,showOrder:id=>show(engine?.order(id)),
+      prepareOrder:prepare,autoTransfer,showOrder:id=>show(engine?.order(id) || engine?.escrow?.trade(id)),
+      escrowAct:async action=>{
+        const o=current, n=Number(action), second=$('escrowSecond')?.value;
+        if ($('escrowSecond')) $('escrowSecond').value='';
+        const texts={[Action.Release]:'O USDC sai do escrow para o outro lado. Não dá para desfazer.',[Action.Dispute]:'O USDC fica travado até um dos lados ceder ou os dois assinarem um acordo.',
+          [Action.Cancel]:'O USDC volta para o outro lado. Não dá para desfazer.',[Action.MarkPaid]:'Confirme que quem pagou já fez o PIX. Se o mediador não liberar em 6 h, você resgata o USDC e a caução.'};
+        if (!o?.escrow || !await ask('Confirmar?',texts[n]||'','Confirmar') || current!==o) return;
+        execute(e=>e.escrow.act(o,n,second),()=>show(o));
+      },
+      escrowRefresh:()=>{const o=current;execute(e=>e.escrow.step(o),()=>show(o));},
       cancelQueuedPix:()=>{
         const o=current;
         execute(e=>{

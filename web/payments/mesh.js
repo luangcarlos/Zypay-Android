@@ -100,6 +100,7 @@ export class Mesh {
   async announce(offer,closed = false) {
     const data = {type:'offer',id:offer.id,node:this.e.me,wallet:this.e.account.address,side:offer.side,
       price:offer.price,qty:offer.qty,at:Date.now(),expires:Math.min(offer.expires, Date.now()+46000),closed};
+    if (offer.escrow===1) data.escrow=1;
     const record = await signed(this.e.identity,data);
     this.list.set(key(data),record);
     this.flood({action:'offer',record});
@@ -215,7 +216,7 @@ export class Mesh {
       if (e.blocked.has(from) && e.order(p.ref)?.peer!==from) return;
       if (uuid(p.ref) && (e.state.offers.some(o=>o.id===p.ref && !o.closed && o.expires>Date.now()) ||
           e.state.orders.some(o=>o.id===p.ref && !o.done && (o.peer===from || !o.peer && o.expires>Date.now())) ||
-          e.testnet?.knows(p.ref)))
+          e.testnet?.knows(p.ref) || e.escrow?.knows(p.ref)))
         preferPeer(from);
       return;
     }
@@ -259,6 +260,8 @@ export class Mesh {
     // Somente a dona da cobrança ou da oferta responde ao pedido.
     if (typeof p.action==='string' && p.action.startsWith('tn')) {
       if (!e.testnet?.owns(p.body)) return;
+    } else if (typeof p.action==='string' && p.action.startsWith('es')) {
+      if (!e.escrow?.owns(p.body,p.action)) return;
     } else if (p.action==='open' && p.body.kind!=='zypay') {
       if (!e.state.offers.some(o=>o.id===p.body.offer)) return;
     } else if (!e.order(p.body.id)) return;
