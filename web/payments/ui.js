@@ -949,22 +949,63 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
   function contactPage() {
     panel(`<h2>Transferir para um contato</h2>
       <p>Informe o ID do usuário de destino ou escolha um contato salvo. O destinatário precisa estar com o Zypay aberto e conectado.</p>
-      <label for="contactSearch">Buscar contato salvo</label><input id="contactSearch" type="search" autocomplete="off" placeholder="Digite o nome ou o ID">
-      <div id="contactList" aria-live="polite">${contactRows()}</div>
+      <div id="contactFind"><label for="contactSearch">Buscar contato salvo</label><input id="contactSearch" type="search" autocomplete="off" placeholder="Digite o nome ou o ID">
+      <div id="contactList" aria-live="polite">${contactRows()}</div></div>
       <form data-submit="contactTransfer"><label for="contactId">ID do usuário de destino</label>
+      <div id="contactChosen" class="contact-list" hidden></div>
       <input id="contactId" required autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="64" placeholder="64 letras e números">
       <label for="contactValue">Valor a enviar (R$)</label><input id="contactValue" required inputmode="decimal" maxlength="24" placeholder="0,00">
       <label for="contactName">Salvar contato com o nome (opcional)</label><input id="contactName" maxlength="40" autocomplete="off" placeholder="Ex.: Maria">
       <button class="primary">Continuar</button></form>`,'transferOptions');
   }
+  // Um destinatário por vez: o contato escolhido fica no lugar do campo de ID, com o botão
+  // Retirar. Enquanto houver um escolhido, a busca de contatos some (pedido do Luan, 18/12).
+  function contactChoose(c) {
+    const chosen=$('contactChosen'), input=$('contactId');
+    if (!chosen || !input) return;
+    chosen.hidden=!c; input.hidden=!!c; input.readOnly=!!c;
+    if ($('contactFind')) $('contactFind').hidden=!!c;
+    chosen.innerHTML=c ? `<div class="contact-row">
+      <span class="payee-icon" aria-hidden="true">${esc(c.name.trim().charAt(0).toUpperCase()||'?')}</span>
+      <span class="contact-info"><b>${esc(c.name)}</b><small title="${esc(c.id)}">${esc(c.id.slice(0,8))}…${esc(c.id.slice(-6))}</small></span>
+      ${btn('contactClear','Retirar','link')}</div>` : '';
+    input.value=c ? c.id : '';
+    if ($('contactName')) $('contactName').value=c ? c.name : '';
+    (c ? $('contactValue') : input)?.focus();
+  }
+  // Continuar: a janela primeiro procura o ID na rede e pede os dados de pagamento ao
+  // destinatário. Sem resposta válida, a janela diz "Usuário não encontrado" e o detalhe
+  // fica nos logs. Só depois disso a transferência começa.
   function contactTransfer() {
     const id=$('contactId').value.trim().toLowerCase(), value=$('contactValue').value, name=$('contactName').value.trim();
-    opening('Transferência Zypay',async e=>{
-      const code=await e.askInvoice(id,units(value,2));
+    const t=tracker('Transferência Zypay',4);
+    t.at(1);
+    t.log('Procurando o usuário '+id.slice(0,8)+'… na rede');
+    if ($('payError')) $('payError').textContent='';
+    execute(async e=>{
+      let code;
+      try { code=await e.askInvoice(id,units(value,2)); }
+      catch (err) {
+        const why=err?.message||String(err);
+        if (/valor|próprio ID|Entre novamente/.test(why)) throw err;
+        throw Object.assign(Error(why),{notFound:true});
+      }
+      t.log('Usuário encontrado. Dados de pagamento recebidos e conferidos');
       // Salva o contato depois que o destinatário respondeu (ID confirmado).
       if (name) await e.saveContact(id,name);
       return e.payInvoice(code);
-    },o=>{show(o);prepare();});
+    },o=>{
+      t.box.close();
+      if ($('payError')) $('payError').textContent='';
+      show(o);prepare();
+    },err=>{
+      if (!err) return t.box.close();
+      t.log('erro: '+(err.message||err));
+      if ($('payError')) $('payError').textContent='';
+      if (err.notFound) return t.box.finish(false,'Usuário não encontrado. Confira o ID; a pessoa precisa estar com o Zypay aberto, conectado e atualizado.',
+        null,'Motivo: '+err.message+'\n\n'+t.report(),true);
+      t.box.finish(false,err instanceof TypeError ? 'Não foi possível consultar o serviço. Verifique a conexão.' : err.message,null,t.report());
+    });
   }
   function marketReview(side) {
     const qty=$('marketQty').value,unit=$('marketPrice').value;
@@ -1017,8 +1058,9 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       contactPick:id=>{
         const c=contacts().find(x=>x.id===id);
         if (!c || !$('contactId')) return;
-        $('contactId').value=c.id;$('contactName').value=c.name;$('contactValue').focus();
+        contactChoose(c);
       },
+      contactClear:()=>contactChoose(null),
       contactDelete:async id=>{
         const c=contacts().find(x=>x.id===id);
         if (!c || !await ask('Apagar contato?',c.name+' sai da sua lista de contatos.','Apagar')) return;
