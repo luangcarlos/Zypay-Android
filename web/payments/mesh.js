@@ -126,6 +126,7 @@ export class Mesh {
       for (const proof of this.e.state.proofs.slice(-8)) this.share(node,{action:'proof',proof},assisted);
       for (const report of this.e.state.reports.slice(-8)) this.share(node,{action:'report',report},assisted);
       for (const {block} of this.e.state.blocks.slice(-8)) this.share(node,{action:'block',block},assisted);
+      for (const {record} of (this.e.state.esAlerts||[]).slice(-8)) this.share(node,{action:'esAlert',esAlert:record},assisted);
     }
     this.previousPeers = peers;
     const own = this.e.state.offers.filter(o=>o.expires > now && !o.closed);
@@ -255,6 +256,14 @@ export class Mesh {
       this.list.set(key(d),p.record);
       this.flood({action:'offer',record:p.record},from);
       e.changed();
+      return;
+    }
+    if (p.action==='esAlert') {
+      // Alertas automáticos do escrow: cada nó confere a negociação na Celo antes de aceitar e repassar.
+      const hash = await digest(p);
+      if (!e.escrow || this.recent.has(hash) || this.recent.size >= 256) return;
+      this.recent.set(hash,Date.now()+60000);
+      if (await e.escrow.acceptAlert(p.esAlert).catch(()=>false)) this.flood({action:'esAlert',esAlert:p.esAlert},from);
       return;
     }
     if (['proof','block','report'].includes(p.action)) {

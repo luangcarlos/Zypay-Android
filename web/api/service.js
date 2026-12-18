@@ -2,6 +2,7 @@ import {channel,endpoint,generateKey} from './client.js';
 import {accessStore,subscribe} from '../integrations/store.js';
 import {authenticate,isCurrent} from '../auth/accounts.js';
 import {localRelease} from '../payments/release.js';
+import {trustedRoutes} from '../p2p/trust.js';
 import {digest,check,invoiceCode,parseInvoice,pixCode,valid,uuid} from '../payments/rules.js';
 import {exchange,invoiceBRL,centsFor} from '../payments/prices.js';
 import {balance} from '../payments/celo.js';
@@ -13,9 +14,15 @@ export async function apiSettings(owner) {
   const item=await read(owner);
   return {host:item?.host,configured:!!item?.secret,enabled:!!item?.enabled};
 }
+// A API só usa bootstraps que o titular marcou como confiáveis. Com mais de um, o app atende
+// em todos e o integrador troca sozinho quando um sai do ar.
+export const apiRoutes=owner=>trustedRoutes(owner).then(list=>list.filter(url=>{try {return endpoint(url)===url;} catch {return false;}}));
+export const noRoutes='Marque ao menos um bootstrap como confiável em Configurações → Rede P2P para usar a API.';
 export async function configure(account,password,second,host,action,active) {
   if (action!=='revoke') {
-    host=endpoint(host);
+    const routes=await apiRoutes(account.id);
+    check(routes.length,noRoutes);
+    host=routes[0];
     await authenticate(account,password,second);
   }
   check(active(),'Sessão encerrada.');
@@ -142,27 +149,31 @@ export async function dispatch(e,{action,params:p,key},stillActive) {
 }
 
 export function listenApi(engine,notice) {
-  let closed=false,busy=false,config,transport,timer,version=0;
+  let closed=false,config,transports=[],timer,version=0;
+  const busy=new Set();
   const owner=engine.account.id;
   async function refresh() {
     const token=++version;
     try {
       const next=await read(owner);
-      if (closed||token!==version||next?.revision===config?.revision) return;
+      const routes=next?.enabled?await apiRoutes(owner):[];
+      const same=next?.revision===config?.revision && routes.join()===transports.map(t=>t.route).join();
+      if (closed||token!==version||same) return;
       engine.cancelApi();
       config=next;
-      transport=null;
-      if (config?.enabled) {
-        const link=await channel(config.host,config.secret);
-        if (token===version && !closed) transport=link;
-      }
-    } catch {transport=null;}
+      transports=[];
+      const links=await Promise.all(routes.map(async route=>Object.assign(await channel(route,config.secret),{route})));
+      if (token===version && !closed) transports=links;
+    } catch {transports=[];}
   }
-  async function poll() {
-    if (closed || busy || !transport || !engine.unlocked()) return;
-    busy=true;
-    const c=transport;
-    const active=()=>!closed && c===transport && engine.unlocked();
+  // Cada bootstrap confiável é consultado à parte: um fora do ar não atrasa os outros.
+  function tick() {
+    if (closed || !engine.unlocked()) return;
+    for (const c of transports) if (!busy.has(c)) poll(c);
+  }
+  async function poll(c) {
+    busy.add(c);
+    const active=()=>!closed && transports.includes(c) && engine.unlocked();
     try {
       const item=await c.post('poll');
       if (!item || !active()) return;
@@ -180,10 +191,14 @@ export function listenApi(engine,notice) {
       }
       if (active()) await c.post('reply',{item:await c.pack('response',item.id,item.at,payload)});
     } catch { /* A fila retém o mesmo envelope para a próxima consulta. */ }
-    finally {busy=false;}
+    finally {busy.delete(c);}
   }
+  const trust=()=>refresh();
+  globalThis.addEventListener?.('zy-trust',trust);
   const unsubscribe=subscribe(id=>{if (id===owner) refresh();});
   refresh();
-  timer=setInterval(poll,2000);
-  return ()=>{closed=true;transport=null;config=null;unsubscribe();clearInterval(timer);};
+  timer=setInterval(tick,2000);
+  // Bootstraps confiáveis podem mudar sem evento nesta aba (outro aparelho, backup): confere a cada minuto.
+  const recheck=setInterval(refresh,60000);
+  return ()=>{closed=true;transports=[];config=null;unsubscribe();clearInterval(timer);clearInterval(recheck);globalThis.removeEventListener?.('zy-trust',trust);};
 }

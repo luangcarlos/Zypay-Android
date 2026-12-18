@@ -7,7 +7,7 @@ import { policy } from './reputation.js';
 import { elevated,pixLimit } from './risk.js';
 import { suspiciousVotes } from './witnesses.js';
 import qrcode from './vendor/qrcode-generator/qrcode.js';
-import { hasSession } from '../auth/accounts.js';
+import { hasSession,overDaily,dailyMessage } from '../auth/accounts.js';
 import { Action, State, escrowAddress, minBond } from './escrow.js';
 import { receiptPdf } from './pdf.js';
 
@@ -647,6 +647,15 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         second=await box.secret();
         if (second===null) return;
         t.at(stepOf(o));
+      } else {
+        // Sem senha de transações: acima do total diário sem senha, a senha da conta confirma.
+        const d=o.agreement?.data||{};
+        const agreement={kind:o.kind,cents:o.cents??d.cents,gross:d.gross,ref:o.trade??d.id??o.id};
+        if (overDaily(access.account.id,agreement)) {
+          second=await box.secret('Confirmar transferência',dailyMessage,'Transferir');
+          if (second===null) return;
+          t.at(stepOf(o));
+        }
       }
       const step=automatic(o);
       if (step==='escrowFund') {

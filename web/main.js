@@ -3,7 +3,7 @@ import {android} from './p2p/config.js';
 import {browserMode,installApp,startPWA} from './pwa/install.js';
 import {about} from './pwa/about.js';
 import {localRelease,releaseVersion} from './payments/release.js';
-import {apiSettings,configure} from './api/service.js';
+import {apiSettings,configure,apiRoutes,noRoutes} from './api/service.js';
 import {createBackup,restoreBackup} from './auth/backup.js';
 import { trustPanel } from './p2p/trust.js';
 import { createAccess } from './auth/access.js';
@@ -613,8 +613,9 @@ function settingsExtra() {
   return `<div class="settings-stack">${panel('API Zypay',`
     <p id="apiSummary">Consultando configuração…</p>
     <form data-submit="saveApiHost">
-      ${field('apiHost','Endereço da API ou bootstrap','https://exemplo.com/api/index.php','url')}
-      <button type="button" class="link" data-action="apiDefault">Usar bootstrap padrão</button>
+      <label for="apiHost">Endereços da API (bootstraps confiáveis)</label>
+      <textarea id="apiHost" readonly rows="3" style="width:100%;resize:vertical"></textarea>
+      <p class="hint">A API funciona só nos bootstraps marcados como confiáveis em Configurações → Rede P2P. Use todos no seu servidor: se um sair do ar, o próximo assume.</p>
       ${field('apiLogin','Senha da conta','Confirme sua senha','password')}
       ${access.account.protected?field('apiSecond','Senha de transações','Confirme sua senha de transações','password'):''}
       <button class="primary" id="apiSubmit" disabled>Gerar credencial</button>
@@ -628,7 +629,7 @@ function settingsExtra() {
     ${panel('Como usar',`<p>Instale o Zypay no servidor ou use um bootstrap atualizado. Mantenha a conta aberta. A API consulta o saldo e o extrato, cria cobranças e solicita pagamentos. Autorize cada envio em Transferências.</p>
     <p>Guarde a credencial apenas no seu servidor. Ao revogar, os pedidos já autorizados continuam em andamento.</p>
     <details><summary>Exemplo com o cliente JavaScript</summary><pre>import { zypay } from './api/client.js'
-const api = zypay(url, chave)
+const api = zypay([url1, url2], chave)
 await api.saldo()
 await api.receber(1500, 'pedido-001')
 await api.transacao(id)</pre><a href="./API.md" target="_blank" rel="noopener noreferrer">Documentação da API</a></details>`)}
@@ -668,7 +669,15 @@ async function hydrateApi() {
   try {
     const config=await apiSettings(account.id);
     if (!submit.isConnected || access.account!==account) return;
-    $('apiHost').value=config.host||new URL('./api/index.php',import.meta.url).href;
+    const routes=await apiRoutes(account.id);
+    if (!submit.isConnected || access.account!==account) return;
+    $('apiHost').value=routes.join('\n');
+    if (!routes.length) {
+      $('apiSummary').textContent=noRoutes;
+      $('apiRevoke').hidden=!config.configured;
+      submit.disabled=true;
+      return;
+    }
     $('apiSummary').textContent=config.enabled?'API ativa. Confirme sua senha para visualizar a chave ou atualizar o endereço.':
       config.configured?'API restaurada e desativada. Confirme o endereço para reativar.':'Nenhuma credencial gerada.';
     submit.textContent=config.configured?'Salvar e mostrar credencial':'Gerar credencial';
@@ -682,7 +691,7 @@ async function saveApiHost(){
   form.setAttribute('aria-busy','true');
   const active=()=>form.isConnected && account===access.account;
   try {
-    const key=await configure(account,$('apiLogin').value,$('apiSecond')?.value,$('apiHost').value.trim(),'save',active);
+    const key=await configure(account,$('apiLogin').value,$('apiSecond')?.value,null,'save',active);
     if (!active()) return;
     const el=$('apiCredential');
     el.type='password';
@@ -1361,7 +1370,6 @@ const actionsByName = {
   accountPassword,
   settingsSelect,
   settingsCopy,
-  apiDefault:()=>{$('apiHost').value=window.ZypayP2P.getState().preferred;},
   revokeApiCredential,
   backMethod: () => selectMethod(method),
 
