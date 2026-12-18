@@ -89,8 +89,13 @@ function processing() {
         q('.zy-cancel').onclick=()=>{input.value='';box.remove();resolve(null);};
       });
     },
-    finish(ok,message,done,logs) {
+    finish(ok,message,done,logs,notice) {
       for (const c of ['.zy-left','.zy-tries']) q(c).textContent='';
+      // Pedido do Luan: a mensagem de erro não mostra o motivo; ele vai só para os logs do erro.
+      if (!ok && !notice) {
+        logs='Motivo: '+(message||'desconhecido')+(logs?'\n\n'+logs:'');
+        message='A operação não foi concluída. Os detalhes estão em Ver logs do erro.';
+      }
       q('.zy-step').textContent='';
       if (logs) {
         const area=q('.zy-logs textarea');area.value=logs;q('.zy-logs').style.display='';
@@ -267,11 +272,12 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     add('Valor em USDC',gross ? usdc(gross) : '');
     if (entry?.[6]) add('Taxas cobradas',entry[6]);
     else if (gross) add('Taxas cobradas','Nenhuma nesta carteira (comissão de 0,5% de '+usdc(fee(gross))+' paga pela outra parte)');
-    if (!esc0 && o.cost) add('Gás da rede (pago em USDC)',usdc(o.cost));
+    if (!esc0 && o.cost) add('Gás',rate ? paired(o.cost,rate) : usdc(o.cost));
     add('Valor por unidade USDC',rate ? price(rate) : '');
     if (o.balanceBefore!==undefined) add('Saldo USDC antes',usdc(o.balanceBefore));
     if (o.balance!==undefined) add('Saldo USDC após a transferência',usdc(o.balance));
-    add('Contrato escrow',esc0 ? (o.contract||o.chainEscrow||escrowAddress()||'') : 'Sem escrow (envio direto na Celo)');
+    // Sem contrato envolvido, a linha fica em branco.
+    lines.push(['Contrato',esc0 ? String(o.contract||o.chainEscrow||escrowAddress()||'') : '']);
     if (esc0) add('Caução do mediador',usdc(o.chain?.bond||minBond(o.gross)));
     const hashes=o.txs?.length && esc0 ? o.txs : o.hashes||[];
     hashes.forEach((h,i)=>add(hashes.length>1 ? 'Transação na Celo '+(i+1) : 'Transação na Celo',typeof h==='string' ? h : h?.hash));
@@ -540,7 +546,6 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     try {
       const pix = pixCode(value);
       panel(`<h2>Conferir PIX</h2>${row('Nome no código',pix.name)}${row('Chave ou localização',pix.key)}
-        <p>O código será compartilhado com o mediador para verificar o valor antes do envio de USDC.</p>
         <form data-submit="pixRequest"><input type="hidden" id="pixString" value="${esc(value)}">
         <label for="pixAmount">Valor do PIX (R$)</label><input id="pixAmount" inputmode="decimal" required
           ${pix.cents?'readonly value="'+(pix.cents/100).toFixed(2).replace('.',',')+'"':''}>
@@ -672,7 +677,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       t.log(status(o));
       if (o.done) box.finish(true,'Transferência concluída.',()=>show(o),t.report(o));
       else if (o.failed) box.finish(false,o.error||'A transferência falhou.',()=>show(o),t.report(o));
-      else box.finish(false,'A rede ainda está confirmando. Acompanhe em Transferências; o envio continua sozinho.',()=>show(o),t.report(o));
+      else box.finish(false,'A rede ainda está confirmando. Acompanhe em Transferências; o envio continua sozinho.',()=>show(o),t.report(o),true);
     } catch (err) {
       t.log('erro final: '+(err?.message||err));
       box.finish(false,err?.message||'Falha na transferência.',()=>show(o),t.report(o));
@@ -702,7 +707,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       row(payer?'Taxas cobradas (comissão de 0,5% no contrato)':'Comissão de 0,5% (paga pela outra parte)',value(fee(o.gross)));
     if (o.balanceBefore!==undefined) html+=row('Saldo USDC antes',usdc(o.balanceBefore));
     if (o.balance!==undefined) html+=row('Saldo USDC após a transferência',usdc(o.balance));
-    html+=row('Caução do mediador',value(c.bond||minBond(o.gross)))+row('Contrato escrow',o.contract||escrowAddress()||'')+row('Nó',o.peer);
+    html+=row('Caução do mediador',value(c.bond||minBond(o.gross)))+row('Contrato',o.contract||escrowAddress()||'')+row('Nó',o.peer);
     if (c.resolveBy && st===State.Disputed) html+=row('Prazo da contestação',when(c.resolveBy*1000));
     if (c.payBy && st===State.Funded) html+=row(o.kind==='receivePix'?'Prazo para o PIX':'Prazo para o mediador pagar',when(c.payBy*1000));
     if (c.releaseBy && st>=State.Paid && !o.done) html+=row('Prazo para liberar ou contestar',when(c.releaseBy*1000));

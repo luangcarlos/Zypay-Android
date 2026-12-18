@@ -474,6 +474,13 @@ export class Engine {
         const funds=await liquid(offer.wallet,gross+fee(gross)).catch(()=>null);
         if (!funds?.ok) continue;
       }
+      // Pagar PIX: confere o próprio saldo antes de pedir ao mediador (ele recusaria com
+      // "saldo insuficiente no outro aparelho", que confunde quem paga).
+      if (kind==='payPix') {
+        const need=convert(cents,offer.price), held=this.reserved?.()||0;
+        const funds=await liquid(this.account.address,need+held).catch(()=>null);
+        if (funds && !funds.ok) throw Error(funds.available>=need ? frozen : 'Saldo USDC insuficiente na sua carteira para este pagamento.');
+      }
       // Mediador com escrow: sem envio de teste; o contrato garante as duas pontas.
       if (offer.escrow===1 && this.escrow) {
         try { return await this.escrow.start(kind,offer,cents,code,api); }
