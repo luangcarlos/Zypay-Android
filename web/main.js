@@ -13,8 +13,6 @@ import { mountIntegrations, unmountIntegrations } from './integrations/ui.js';
 import { startChecks, stopChecks, hasPaymentLink } from './integrations/service.js';
 import { homeStore,subscribe } from './integrations/store.js';
 import { paymentUI, detector } from './payments/ui.js';
-import { deployerNode, deployEscrow, deployQuote } from './payments/escrow-deploy.js';
-import { escrowV2Address } from './payments/escrow.js';
 import { externalKey, sweepQuote, signSweep, sweepReceipt, publish } from './payments/celo.js';
 import { addressOf } from './auth/wallet.js';
 import { usdc } from './payments/rules.js';
@@ -636,32 +634,9 @@ await api.receber(1500, 'pedido-001')
 await api.transacao(id)</pre><a href="./API.md" target="_blank" rel="noopener noreferrer">Documentação da API</a></details>`)}
     </div>`;
 }
-// Publicação única do contrato v2 na rede principal (só no nó do dono do projeto; sai do app depois).
-function mountDeploy() {
-  const box=document.createElement('section');
-  box.className='panel settings-panel';
-  box.innerHTML=`<h3>Publicar o contrato de escrow v2 na Celo</h3>
-    <p class="settings-note">Publica o ZypayEscrowV2 (contestação com prazo de 72 h e Receber PIX automático) na rede principal com a sua carteira Zypay. O gás é pago em USDC. Não há comissão e nenhum outro valor sai da carteira.</p>
-    ${access.account.protected?field('deploySecond','Senha de transações','Confirme sua senha de transações','password'):''}
-    <div class="p2p-actions"><button class="secondary" id="deployQuote">Consultar custo</button><button class="primary" id="deployRun">Publicar contrato v2</button></div>
-    <pre id="deployLog" class="p2p-log" style="white-space:pre-wrap;word-break:break-all" aria-live="polite"></pre>`;
-  $('settingsContent').appendChild(box);
-  const out=msg=>{$('deployLog').textContent+=msg+'\n';};
-  $('deployQuote').onclick=async()=>{
-    try {const q=await deployQuote(access.account);out(`Custo máximo: ${(q.cost/1e6).toFixed(6)} USDC. Saldo: ${(q.available/1e6).toFixed(6)} USDC. Endereço previsto: ${q.address}`);}
-    catch(err){out('Erro: '+err.message);}
-  };
-  $('deployRun').onclick=async()=>{
-    $('deployRun').disabled=true;
-    try {const r=await deployEscrow(access.account,window.ZypayP2P.getState().id,$('deploySecond')?.value,out);
-      out(`Publicado.\nContrato: ${r.address}\nTransação: ${r.hash}\n\nCopie e envie para o Claude.`);}
-    catch(err){out('Erro: '+err.message);$('deployRun').disabled=false;}
-  };
-}
 function settingsHydrate() {
   if ($('integrations') && access.active()) mountIntegrations($('integrations'), access, ico);
   if ($('walletAddress')) $('walletAddress').value = access.account.address;
-  if ($('walletAddress') && !escrowV2Address(42220) && window.ZypayP2P.getState().id === deployerNode) mountDeploy();
   if ($('apiHost')) hydrateApi();
 }
 async function settingsCopy(id) {
@@ -1008,7 +983,7 @@ function balanceVisual() {
 // cifrado no IndexedDB da conta); continua visível só até sair da tela ou
 // tocar em "Apagar notificações". Ordens em andamento ficam em "Em andamento".
 const NOTES_MAX = 2000;
-const noteId = t => t[5]?.id && (t[4] === 'expired' || t[4] === 'dispute' ? t[5].id + ':' + t[4] : t[5].id);
+const noteId = t => t[5]?.id && (t[4] === 'expired' || t[4] === 'dispute' || t[4] === 'paid' ? t[5].id + ':' + t[4] : t[5].id);
 function noteList() {
   if (!notesCleared || notesOwner !== access.account?.id) return [];
   return [...movements.filter(t => t[4] !== 'pending'), ...payments.expiredNotes(), ...payments.disputeNotes()]
@@ -1049,6 +1024,9 @@ function notesAlert() {
   const disputes = noteList().filter(t => t[4] === 'dispute' && !notesToasted.has(noteId(t)));
   for (const t of disputes) notesToasted.add(noteId(t));
   if (disputes.length) toastVisual('Contestação aberta: ' + disputes[0][0].split(' · ')[0] + '. Veja em Notificações.', false);
+  const paid = noteList().filter(t => t[4] === 'paid' && !notesToasted.has(noteId(t)));
+  for (const t of paid) notesToasted.add(noteId(t));
+  if (paid.length) toastVisual('O mediador informou o PIX pago. Confira com quem recebeu em Notificações.', false);
   if (recent.length) toastVisual(recent.length > 1 ? recent.length + ' negociações concluídas no Mercado.' : 'Negociação concluída no Mercado: ' + noteSummary(recent[0]) + '.');
 }
 const noteSummary = t => t[0].split(' · ')[0] + ', ' + t[2].replace(' · ', ' / ');
@@ -1147,7 +1125,8 @@ function transactionStatus(t) {
     expired: ['Prazo encerrado', 'clock'],
     cancelled: ['Cancelado', 'ban'],
     reversed: ['Estornado', 'undo'],
-    dispute: ['Em contestação', 'clock']
+    dispute: ['Em contestação', 'clock'],
+    paid: ['PIX informado como pago', 'clock']
   };
   const key = Object.hasOwn(states, t[4]) ? t[4] : 'done';
   const [label, icon] = states[key];
