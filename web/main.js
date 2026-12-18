@@ -13,6 +13,9 @@ import { mountIntegrations, unmountIntegrations } from './integrations/ui.js';
 import { startChecks, stopChecks, hasPaymentLink } from './integrations/service.js';
 import { homeStore,subscribe } from './integrations/store.js';
 import { paymentUI, detector } from './payments/ui.js';
+import { externalKey, sweepQuote, signSweep, sweepReceipt, publish } from './payments/celo.js';
+import { addressOf } from './auth/wallet.js';
+import { usdc } from './payments/rules.js';
 let theme = 'light';
 try {
   theme = localStorage.getItem('zypay-theme') || 'light';
@@ -1188,13 +1191,72 @@ function walletPanel(panel, copy, status) {
        <button class="primary">Salvar senha de transações</button></form></details>`;
   const details = `${body}
     <p class="settings-note">Guarde uma cópia segura da chave privada antes de receber valores. Quem tiver essa chave poderá movimentar seus ativos.</p>${status}`;
-  return `<div class="settings-stack">${panel('USDC - Celo', details)}</div>`;
+  return `<div class="settings-stack">${panel('USDC - Celo', details)}${access.account.address===null?'':panel('Importar de carteira externa',sweepForm())}</div>`;
+}
+
+// Transfere todo o USDC de uma carteira externa para a carteira Zypay.
+// A chave digitada nunca é salva nem enviada à rede P2P: só assina a transação nesta aba.
+function sweepForm() {
+  return `<p>Informe o endereço e a chave privada de outra carteira USDC na rede Celo. Todo o saldo USDC dela será transferido para a sua carteira Zypay. A taxa da rede é paga em USDC, então a carteira externa não precisa de CELO.</p>
+    <form id="sweepForm" data-submit="sweepWallet" novalidate autocomplete="off">
+      <label for="sweepAddress">Endereço da carteira externa</label>
+      <input id="sweepAddress" placeholder="0x…" autocomplete="off" autocapitalize="none" spellcheck="false" translate="no" dir="ltr" required>
+      <label for="sweepKey">Chave privada da carteira externa</label>
+      <div class="field"><input id="sweepKey" type="password" placeholder="64 caracteres hexadecimais" autocomplete="off" autocapitalize="none" spellcheck="false" translate="no" dir="ltr" required>
+      <button class="eye" type="button" data-eye="sweepKey" aria-label="Mostrar chave">${ico('eye')}</button></div>
+      <p class="hint">A chave é usada só para assinar esta transferência, neste aparelho. O Zypay não guarda nem envia a chave. Depois da importação, deixe de usar a carteira externa se a chave já esteve exposta.</p>
+      <button class="primary" id="sweepSubmit">Transferir todo o saldo</button>
+      <div id="sweepStatus" class="hint" role="status" aria-live="polite"></div>
+    </form>`;
+}
+let sweeping=false;
+async function sweepWallet() {
+  if (sweeping) return;
+  const out=$('sweepStatus'), button=$('sweepSubmit'), keyInput=$('sweepKey');
+  const say=(msg,ok)=>{ if (out) { out.className=ok===false?'error':ok?'hint ok':'hint'; out.textContent=msg; } };
+  const from=$('sweepAddress').value.trim();
+  let secret;
+  try { secret=externalKey(keyInput.value); }
+  catch (err) { return say(err.message,false); }
+  finally { keyInput.value=''; }
+  sweeping=true; button.disabled=true;
+  try {
+    if (!/^0x[0-9a-f]{40}$/i.test(from)) throw Error('Endereço da carteira externa inválido.');
+    if (addressOf(secret).toLowerCase()!==from.toLowerCase()) throw Error('A chave privada não pertence a esse endereço.');
+    say('Consultando o saldo da carteira externa…');
+    const q=await sweepQuote(from,access.account.address);
+    const tx=await signSweep(q,secret);
+    secret.fill(0);
+    say(`Enviando ${usdc(q.amount)} (taxa da rede ${usdc(q.cost)})…`);
+    let sent=false;
+    for (let i=0;i<3 && !sent;i++) {
+      try { await publish(tx); sent=true; }
+      catch (err) { if (i===2) throw err; await new Promise(r=>setTimeout(r,2000)); }
+    }
+    say(`Transação enviada. Aguardando confirmação na Celo… ${tx.hash}`);
+    const ok=await sweepReceipt(q,tx.hash);
+    if (ok===null) say(`Ainda sem confirmação. Confira mais tarde: https://celoscan.io/tx/${tx.hash}`);
+    else if (!ok) throw Error(`Transferência revertida na Celo: https://celoscan.io/tx/${tx.hash}`);
+    else {
+      say(`${usdc(q.amount)} importados para a sua carteira Zypay. Taxa da rede: ${usdc(q.cost)}. Transação: ${tx.hash}`,true);
+      $('sweepAddress').value='';
+      document.querySelector('.wallet')?.refreshBalance?.();
+      toastVisual(`${usdc(q.amount)} importados da carteira externa.`);
+    }
+  } catch (err) {
+    say(err?.message||'Falha na importação.',false);
+  } finally {
+    secret?.fill(0);
+    sweeping=false;
+    if (button?.isConnected) button.disabled=false;
+  }
 }
 
 let walletTimer;
 function clearWallet() {
   clearTimeout(walletTimer);
   if ($('walletPassword')) $('walletPassword').value = '';
+  if ($('sweepKey')) $('sweepKey').value = '';
   if (!$('walletSecret')) return;
   $('walletSecret').value = '';
   $('walletSecret').style.height = '';
@@ -1309,6 +1371,7 @@ const actionsByName = {
 
 const forms = {
   confirmWallet,
+  sweepWallet,
   setTransactionPassword:()=>access.change('transaction',()=>{settingsSelect('Carteira');toastVisual('Senha de transações salva.');}),
   ...payments.forms,
   reviewPayment: () => payments.review(method),

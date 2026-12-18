@@ -204,3 +204,67 @@ export async function inspectFee(id,nodes,{hash,tag}) {
   if (!await rpc.finalized([r])) return;
   return {id,nodes,hash,volume:(amount-1)*200+1,checked:Date.now()};
 }
+
+// Importação de carteira externa: move todo o USDC de outra carteira para a carteira Zypay.
+// O gás é pago em USDC pelo adaptador (CIP-64), então a carteira externa não precisa de CELO.
+// A chave externa só existe na memória da aba durante a assinatura; nada é salvo nem
+// enviado à rede P2P. Só a transação assinada vai para os servidores RPC da Celo.
+export function externalKey(text) {
+  const clean = String(text ?? '').trim().replace(/^0x/i,'');
+  check(/^[0-9a-f]{64}$/i.test(clean) && !/^0+$/.test(clean),'Chave privada inválida. Use os 64 caracteres hexadecimais da carteira.');
+  return hexToBytes(clean.toLowerCase());
+}
+export async function sweepQuote(from,to) {
+  check(address(from),'Endereço da carteira externa inválido.');
+  check(address(to),'Carteira Zypay indisponível.');
+  check(from.toLowerCase()!==to.toLowerCase(),'A carteira externa é a própria carteira Zypay.');
+  const rpc=await mainnet();
+  const available=await balance(from,rpc);
+  check(available>0,'A carteira externa não tem saldo USDC na rede Celo.');
+  const [price,tip,seq]=(await Promise.all([
+    rpc('eth_gasPrice',adapter), rpc('eth_maxPriorityFeePerGas',adapter), rpc('eth_getTransactionCount',from,'pending')
+  ])).map(bigint);
+  check(price>0n && price>=tip,network);
+  // Teto 25% acima do preço atual para a transação não travar se a taxa base subir.
+  // A diferença não usada volta para a carteira externa como resíduo.
+  const cap=price+price/4n;
+  const estimate=async n=>{
+    const gas=bigint(await rpc('eth_estimateGas',{from,to:token,feeCurrency:adapter,data:data(to,n,'')}));
+    check(gas>0n && gas<2000000n,network);
+    return gas;
+  };
+  let gas=await estimate(Math.max(1,available-1));
+  for (let i=0;i<4;i++) {
+    const cost=reserve(gas,cap), amount=available-cost;
+    check(amount>0,'O saldo USDC da carteira externa não cobre a taxa da rede.');
+    const exact=await estimate(amount);
+    if (exact<=gas) return {from,to,amount,cost,available,price:String(cap),tip:String(tip),nonce:String(seq),gas:String(gas)};
+    gas=exact;
+  }
+  throw Error('O custo da rede mudou. Tente novamente.');
+}
+export async function signSweep(q,secret) {
+  check(address(q.from) && address(q.to) && valid(q.amount) && q.amount+q.cost===q.available);
+  const fields=[42220n,BigInt(q.nonce),BigInt(q.tip),BigInt(q.price),BigInt(q.gas),token,0n,data(q.to,q.amount,''),[],adapter];
+  const packet=f=>join([[0x7b],rlp(f)]);
+  const sig=await signAsync(keccak_256(packet(fields)),secret,{format:'recovered',prehash:false});
+  check(sig[0]<=1);
+  const raw=packet([...fields,BigInt(sig[0]),bigint('0x'+hex(sig.slice(1,33))),bigint('0x'+hex(sig.slice(33)))]);
+  return {hash:'0x'+hex(keccak_256(raw)),raw:'0x'+hex(raw)};
+}
+// Espera o recibo confirmado por dois servidores. Devolve o status final.
+export async function sweepReceipt(q,hash,{tries=60,wait=3000}={}) {
+  const rpc=await mainnet();
+  for (let i=0;i<tries;i++) {
+    let proof;
+    try { proof=await rpc.proof(hash); } catch {}
+    if (proof?.r) {
+      const {tx,r}=proof;
+      check(tx.from?.toLowerCase()===q.from.toLowerCase() && tx.to?.toLowerCase()===token &&
+        tx.input===data(q.to,q.amount,''),'A transação confirmada não corresponde à importação.');
+      return r.status==='0x1';
+    }
+    await new Promise(res=>setTimeout(res,wait));
+  }
+  return null;
+}
