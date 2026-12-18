@@ -4,7 +4,7 @@
 // tela da ordem (com e sem escrow), comprovante e notificações de pagamento.
 // Componentes, estados e textos padrão: pwa/kit.js. Regras: GUIA-INTERFACE.md.
 // =============================================================================
-import { startEngine, pending, status, canStop, old } from './engine.js';
+import { startEngine, pending, status, canStop, old, cancelable } from './engine.js';
 import {listenApi} from '../api/service.js';
 import { brl, usdc, units, invoiceCode, pixCode, commissionAddress, check, fee, liquidityShortage, pageOf } from './rules.js';
 import { balance } from './celo.js';
@@ -14,7 +14,7 @@ import { elevated,pixLimit } from './risk.js';
 import { suspiciousVotes } from './witnesses.js';
 import qrcode from './vendor/qrcode-generator/qrcode.js';
 import { hasSession,overDaily,dailyMessage } from '../auth/accounts.js';
-import { Action, State, escrowAddress, minBond } from './escrow.js';
+import { Action, State, escrowAddress, minBond, tradeTerms } from './escrow.js';
 import { receiptPdf } from './pdf.js';
 import { esc, line, button, flow, TEXT } from '../pwa/kit.js';
 
@@ -36,6 +36,8 @@ const kindName = o => o.kind==='zypay' ? 'Zypay' :
 const transferTab = 'navigate|Transferências';
 const payerWarning = 'A troca depende do mediador. O envio de USDC é irreversível e a rede não consegue obrigar o mediador a pagar o PIX.';
 const errorBox = '<div id="payError" role="alert" class="error"></div>';
+// Regra do Luan (18/12): no PIX, comissão e gás são de quem usa o Zypay.
+const pixFees = 'A comissão de 0,5% e o gás da rede (0,02 USDC) são cobrados de você. Quem paga ou recebe pelo app do banco não paga taxa.';
 const pause = ms => new Promise(done=>setTimeout(done,ms));
 // Falhas passageiras antes da assinatura: a transferência tenta de novo sozinha.
 const passing = [/concordância de dois servidores/,/dois servidores disponíveis/,/consulta à rede Celo falhou/,
@@ -239,12 +241,14 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     for (const t of engine.state.escrows||[]) {
       if (!t.chain || t.chain.state<State.Funded && !t.done) continue;
       const out=t.kind==='receivePix' ? t.role==='mediator' : t.role==='client';
-      const amount=t.role==='mediator' ? (t.kind==='receivePix' ? t.gross+fee(t.gross) : t.gross-fee(t.gross)) : t.gross;
+      const k=tradeTerms(t);
+      const amount=t.role==='mediator' ? (t.kind==='receivePix' ? k.amount+k.fee : k.amount) : k.client;
       const moved=!t.done || t.settled==='buyer';
       t.chainEscrow=escrowAddress();
-      // A comissão de 0,5% sai de quem trava o valor no contrato: o mediador no Receber PIX
-      // e o cliente no Pagar PIX. O gás dos envios ao contrato não entra nesta soma.
-      const fees=moved && (t.kind==='receivePix' ? t.role==='mediator' : t.role==='client') ? fee(t.gross) : 0;
+      // Regra do Luan (18/12, t.payer): comissão e gás do mediador são de quem usa o Zypay.
+      // Negociações anteriores: a comissão saía de quem travava o valor (mediador no Receber PIX).
+      const fees=!moved ? 0 : t.payer ? (t.role==='client' ? k.fee+k.gas : 0) :
+        (t.kind==='receivePix' ? t.role==='mediator' : t.role==='client') ? k.fee : 0;
       movements.push([kindName(t),when(t.created),(out?'− ':'+ ')+paired(moved?amount:0,t.price),!out,
         t.failed?'failed':t.done?(t.settled==='buyer'?'done':'reversed'):'pending',t,fees?paired(fees,t.price):'']);
     }
@@ -282,8 +286,11 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     add('Carteira de origem',from);
     add('Carteira de destino',to);
     add('Valor em USDC',gross ? usdc(gross) : '');
+    const k=esc0 ? tradeTerms(o) : null;
     if (entry?.[6]) add('Taxas cobradas',entry[6]);
+    else if (esc0 && o.payer) add('Taxas cobradas','Nenhuma nesta carteira (comissão e gás pagos por quem usou o Zypay)');
     else if (gross) add('Taxas cobradas','Nenhuma nesta carteira (comissão de 0,5% de '+usdc(fee(gross))+' paga pela outra parte)');
+    if (esc0 && o.payer && o.role==='client') { add('Comissão de 0,5%',paired(k.fee,rate)); add('Gás',paired(k.gas,rate)); }
     if (!esc0 && o.cost) add('Gás',rate ? paired(o.cost,rate) : usdc(o.cost));
     add('Valor por unidade USDC',rate ? price(rate) : '');
     if (o.balanceBefore!==undefined) add('Saldo USDC antes',usdc(o.balanceBefore));
@@ -381,8 +388,14 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (!engine) return `<p role="status">${esc(reason || 'Abrindo pagamentos. Se houver outra aba desta conta, use-a ou feche-a.')}</p>`;
     // Cobranças geradas a pedido de um contato só aparecem quando o pagador se conecta.
     const list = [...engine.state.orders.filter(o=>pending(o) && !(live && old(o)) && !(o.contact && !o.peer)),...(engine.state.escrows||[]).filter(pending)];
-    return list.length ? `<section class="panel"><h3>Em andamento</h3>${list.map(o=>
+    return list.length ? `<section class="panel"><h3>Em andamento</h3>${secretNote()}${list.map(o=>
       btn('showOrder|'+o.id,kindName(o)+' · '+esc(status(o))+(o.api?' · API':''),'secondary')).join('')}</section>`:'';
+  }
+  // Conta com senha de transações e app reaberto: as etapas assinadas das negociações em
+  // andamento esperam a senha. Um aviso com o botão aparece na lista e na tela da ordem.
+  function secretNote() {
+    return engine?.escrow?.needsSecret() ? '<p class="error">Há negociações em andamento esperando a sua senha de transações para continuar sozinhas.</p>'+
+      btn('armMediation','Confirmar senha e continuar') : '';
   }
   // Contestações abertas viram notificação (uma por negociação) com o caminho para concluir.
   function disputeNotes() {
@@ -480,6 +493,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       }
       const action = e.state.orders.find(o=>o.maker && !o.done && (o.credit&&!o.hashes || o.readyPix&&!o.paying));
       if (action && notice!==action.id) { notice=action.id; toast('Autorize a operação pendente em Transferências.'); }
+      if (e.escrow?.needsSecret() && notice!=='secret') { notice='secret'; toast('Confirme a senha de transações em Transferências para concluir as negociações em andamento.',false); }
       update();
     },unlocked);
   }
@@ -560,7 +574,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     const pix = method==='PIX';
     panel(`<h2>Receber com ${method}</h2>${pix ? pixAvailability('receivePix') : ''}
       <form data-submit="submitReceiveAmount" data-method="${method}"><label for="receiveValue">Valor a receber (R$)</label>
-      <input id="receiveValue" required inputmode="decimal" maxlength="24" placeholder="0,00">${pix?'<p id="liquidityHint" role="status" class="hint"></p><div id="liquidityBar" class="liq-bar" role="progressbar" aria-label="Uso da liquidez do Mercado" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>':''}<button class="primary">Continuar</button></form>`,'selectTab|Receber');
+      <input id="receiveValue" required inputmode="decimal" maxlength="24" placeholder="0,00">${pix?'<p id="liquidityHint" role="status" class="hint"></p><div id="liquidityBar" class="liq-bar" role="progressbar" aria-label="Uso da liquidez do Mercado" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div><p class="hint">'+pixFees+'</p>':''}<button class="primary">Continuar</button></form>`,'selectTab|Receber');
   }
   function receive() {
     const pix = $('receiveValue').form.dataset.method==='PIX', value=$('receiveValue').value;
@@ -580,7 +594,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         <label for="pixAmount">Valor do PIX (R$)</label><input id="pixAmount" inputmode="decimal" required
           ${pix.cents?'readonly value="'+(pix.cents/100).toFixed(2).replace('.',',')+'"':''}>
         <p id="liquidityHint" role="status" class="hint"></p><div id="liquidityBar" class="liq-bar" role="progressbar" aria-label="Uso da liquidez do Mercado" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
-        <button class="primary">Buscar oferta</button></form>`,'codePage');
+        <p class="hint">${pixFees}</p><button class="primary">Buscar oferta</button></form>`,'codePage');
       reviewed.set($('pixString'),value);
       liquidityCheck();
     } catch(err) { error(err); }
@@ -739,11 +753,14 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       (o.receiver?.name && p?.name && o.receiver.name.toLowerCase()!==p.name.toLowerCase() ? row('Nome no código PIX',p.name) : '')+
       row('Banco de destino',o.receiver?.bank||'Não informado pela instituição')+row('Valor da transferência',brl(o.cents));
     if (p?.key) html+=row('Chave ou localização',p.key);
-    const payer=o.kind==='receivePix' ? o.role==='mediator' : o.role==='client';
+    // Quem paga as taxas: com a regra nova (o.payer), sempre quem usa o Zypay; antes, quem travava o valor.
+    const k=tradeTerms(o), payer=o.payer ? client : o.kind==='receivePix' ? o.role==='mediator' : o.role==='client';
     html+='<h4 class="market-subhead">Dados da rede</h4>'+
       row('Carteira de origem',o.kind==='receivePix'?o.mediator:o.client)+row('Carteira de destino',o.kind==='receivePix'?o.client:o.mediator)+
       row('Valor em USDC',usdc(o.gross))+row('Valor por unidade USDC',price(o.price))+
-      row(payer?'Taxas cobradas (comissão de 0,5% no contrato)':'Comissão de 0,5% (paga pela outra parte)',value(fee(o.gross)));
+      row(payer?'Comissão de 0,5% (sua, no contrato)':'Comissão de 0,5% (paga pela outra parte)',value(k.fee))+
+      (k.gas ? row(payer?'Gás do mediador (seu)':'Gás (pago pela outra parte)',value(k.gas)) : '')+
+      (client && k.gas ? row(o.kind==='receivePix'?'Você recebe':'Sai da sua carteira',value(k.client)) : '');
     if (o.balanceBefore!==undefined) html+=row('Saldo USDC antes',usdc(o.balanceBefore));
     if (o.balance!==undefined) html+=row('Saldo USDC após a transferência',usdc(o.balance));
     html+=row('Caução do mediador',value(c.bond||minBond(o.gross)))+row('Contrato',o.contract||escrowAddress()||'')+row('Nó',o.peer);
@@ -755,7 +772,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (o.done) html+=row('Conclusão',when(o.done));
     const open=!o.done && !o.failed;
     const v2=!!c.disputeWindow;
-    if (open && client && o.kind==='receivePix' && st===State.Funded && !o.pending && o.code) {
+    if (open && client && o.kind==='receivePix' && st===State.Funded && !o.pending && o.code && !o.cancelling) {
       html+=(v2 ? '<p>O USDC já está travado no contrato. Quando o PIX cair na instituição do mediador, o USDC é liberado sozinho. Se o PIX não cair no prazo, abre-se uma contestação e você recebe um código novo.</p>' :
         '<p>O USDC já está travado no contrato. O mediador libera assim que o PIX cair na instituição dele. Se ele não liberar, marque o PIX como pago: sem liberação em 6 h, você resgata o USDC e a caução.</p>')+
         codeBox(o.code,'PIX Copia e Cola');
@@ -775,9 +792,12 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (open && client && o.kind==='payPix' && st===State.Paid) acts.push(['escrowAct|'+Action.Dispute,'Contestar: o PIX não chegou','secondary']);
     if (open && !client && o.kind==='receivePix' && st===State.Disputed) acts.push(['escrowAct|'+Action.Release,'Liberar o USDC mesmo assim','secondary']);
     if (open && !client && o.kind==='payPix' && st===State.Disputed) acts.push(['escrowAct|'+Action.Cancel,'Desistir e devolver o USDC ao cliente','link']);
+    const stop=engine.escrow?.cancelOption(o);
+    if (stop) acts.push(['escrowCancel','Cancelar operação','secondary']);
+    if (open) html+=secretNote();
     if (acts.length && access.account.protected) html+=field('escrowSecond','Senha de transações','Confirme sua senha de transações','password');
-    for (const [a,t,s] of acts) html+=btn(a,t,s);
     if (automatic(o)) html+=btn('autoTransfer','Transferir');
+    for (const [a,t,s] of acts) html+=btn(a,t,s);
     panel(html);
     current=o;
     quote=null;
@@ -860,6 +880,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         html+=btn('prepareOrder','Conferir valor e taxas');
     }
     if (canStop(o)) html+=btn('stopAfterTest','Encerrar após o teste','secondary');
+    if (cancelable(o)) html+=btn('cancelOrder','Cancelar operação','secondary');
     // Falhas e fraudes são registradas e denunciadas automaticamente pelo motor (sem botão).
     // Sem "Consultar andamento" (pedido do Luan, 18/12): o motor avança a ordem sozinho a cada 10 s e a tela
     // se atualiza; erros passageiros da tentativa não aparecem embaixo (a falha final aparece no estado).
@@ -1053,7 +1074,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         if (!engine) return;
         const box=processing();
         const second=await box.secret('Autorizar mediação automática',
-          'Informe sua senha de transações. Enquanto esta aba estiver aberta e houver oferta sua, as negociações serão atendidas sem aprovação manual.','Confirmar');
+          'Informe sua senha de transações. Enquanto o app estiver aberto, as suas ofertas e as negociações em andamento seguem sem aprovação manual.','Confirmar');
         if (second===null) return;
         box.text('Conferindo…');
         try { await engine.armMediation(second,Date.now()+15*60000+7200000); box.finish(true,'Mediação automática ativa.',()=>update()); }
@@ -1084,6 +1105,23 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         if ($('escrowSecond')) $('escrowSecond').value='';
         if (!o?.escrow || !await ask('Desistir da contestação?','O USDC volta ao mediador. Só faça isso se o PIX não foi e não será pago.','Desistir') || current!==o) return;
         execute(e=>e.escrow.giveUp(o,second),()=>show(o));
+      },
+      escrowCancel:async()=>{
+        const o=current, second=$('escrowSecond')?.value;
+        if ($('escrowSecond')) $('escrowSecond').value='';
+        const opt=engine?.escrow?.cancelOption(o);
+        if (!opt || !await ask('Cancelar operação?',opt.text,'Cancelar operação') || current!==o) return;
+        const box=processing();
+        box.title('Cancelando…');
+        try { await engine.escrow.cancel(o,second); box.finish(true,status(o),()=>show(o)); }
+        catch (err) { box.finish(false,err.message,()=>show(o),'',true); }
+      },
+      cancelOrder:async()=>{
+        const o=current;
+        const text=o.kind==='receivePix' ? 'A cobrança deixa de ser acompanhada. Só cancele se ninguém pagou: um PIX pago depois fica com o mediador.' :
+          'A ordem é encerrada e nenhum valor sai da sua carteira.';
+        if (!cancelable(o) || !await ask('Cancelar operação?',text,'Cancelar operação') || current!==o) return;
+        execute(e=>e.cancelOrder(o),()=>show(o));
       },
       escrowRefresh:()=>{const o=current;execute(e=>e.escrow.step(o),()=>show(o));},
       cancelQueuedPix:()=>{
