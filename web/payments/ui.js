@@ -288,9 +288,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     add('Carteira de destino',to);
     add('Valor em USDC',gross ? usdc(gross) : '');
     const k=esc0 ? tradeTerms(o) : null;
-    if (entry?.[6]) add('Taxas cobradas',entry[6]);
-    else if (esc0 && o.payer) add('Taxas cobradas','Nenhuma nesta carteira (comissão e gás pagos por quem usou o Zypay)');
-    else if (gross) add('Taxas cobradas','Nenhuma nesta carteira (comissão de 0,5% de '+usdc(fee(gross))+' paga pela outra parte)');
+    // Pedido do Luan (18/12): só o que esta carteira pagou; sem cobrança, R$ 0,00 (nada da outra parte).
+    add('Taxas cobradas',entry?.[6] || brl(0));
     if (esc0 && o.payer && o.role==='client') { add('Comissão de 0,5%',paired(k.fee,rate)); add('Gás',paired(k.gas,rate)); }
     if (!esc0 && o.cost) add('Gás',rate ? paired(o.cost,rate) : usdc(o.cost));
     add('Valor por unidade USDC',rate ? price(rate) : '');
@@ -300,10 +299,12 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     hashes.forEach((h,i)=>add(hashes.length>1 ? 'Transação na Celo '+(i+1) : 'Transação na Celo',typeof h==='string' ? h : h?.hash));
     if (o.peer) add('Nó da outra parte',o.peer);
     add('Moeda e rede','USDC · Celo (42220)');
-    lines.push('# Contrato');
-    // Sem contrato envolvido, a linha fica em branco.
-    lines.push(['Contrato',esc0 ? String(o.contract||o.chainEscrow||escrowAddress()||'') : '']);
-    if (esc0) add('Caução do mediador',usdc(o.chain?.bond||minBond(o.gross)));
+    // Cartão Contrato só quando há escrow (pedido do Luan, 18/12: sem contrato, o cartão não aparece).
+    if (esc0) {
+      lines.push('# Contrato');
+      add('Contrato',String(o.contract||o.chainEscrow||escrowAddress()||''));
+      add('Caução do mediador',usdc(o.chain?.bond||minBond(o.gross)));
+    }
     return {title:kindName(o),amount:entry?.[2]||'',lines};
   }
   async function shareReceipt(id) {
@@ -392,6 +393,9 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     return list.length ? `<section class="panel"><h3>Em andamento</h3>${secretNote()}${list.map(o=>
       btn('showOrder|'+o.id,kindName(o)+' · '+esc(status(o))+(o.api?' · API':''),'secondary')).join('')}</section>`:'';
   }
+  // Última falha passageira do motor nesta ordem: fica só em "Ver logs" (pedido do Luan: sem motivo na tela).
+  const orderLogs = o => !o.done && !o.failed && o.error ? `<details class="order-logs"><summary>${TEXT.logs}</summary>
+    <textarea readonly rows="4">${esc(o.error)}</textarea></details>` : '';
   // Conta com senha de transações e app reaberto: as etapas assinadas das negociações em
   // andamento esperam a senha. Um aviso com o botão aparece na lista e na tela da ordem.
   function secretNote() {
@@ -795,7 +799,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (open && !client && o.kind==='payPix' && st===State.Disputed) acts.push(['escrowAct|'+Action.Cancel,'Desistir e devolver o USDC ao cliente','link']);
     const stop=engine.escrow?.cancelOption(o);
     if (stop) acts.push(['escrowCancel','Cancelar operação','secondary']);
-    if (open) html+=secretNote();
+    if (open) html+=secretNote()+orderLogs(o);
     if (acts.length && access.account.protected) html+=field('escrowSecond','Senha de transações','Confirme sua senha de transações','password');
     if (automatic(o)) html+=btn('autoTransfer','Transferir');
     for (const [a,t,s] of acts) html+=btn(a,t,s);
@@ -882,6 +886,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     }
     if (canStop(o)) html+=btn('stopAfterTest','Encerrar após o teste','secondary');
     if (cancelable(o)) html+=btn('cancelOrder','Cancelar operação','secondary');
+    html+=orderLogs(o);
     // Falhas e fraudes são registradas e denunciadas automaticamente pelo motor (sem botão).
     // Sem "Consultar andamento" (pedido do Luan, 18/12): o motor avança a ordem sozinho a cada 10 s e a tela
     // se atualiza; erros passageiros da tentativa não aparecem embaixo (a falha final aparece no estado).
@@ -951,7 +956,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       '<p class="error">Sua oferta está publicada, mas a mediação automática está pausada. Confirme a senha de transações para voltar a atender.</p>'+
       btn('armMediation','Confirmar senha e voltar a mediar') : '';
     const held=engine?.reserved?.()||0;
-    const frozenNote=(held ? '<p class="hint">USDC congelado nas suas ofertas e mediações: '+usdc(held)+'. Esse saldo não sai em outras transferências enquanto a oferta estiver aberta.</p>' : '')+
+    // Pedido do Luan (18/12): uma linha só, sempre visível, com o total congelado em todas as ofertas e mediações.
+    const frozenNote=(engine ? row('Saldo congelado',usdc(held)) : '')+
       (engine?.offerNotice ? '<p class="error">'+esc(engine.offerNotice)+'</p>' : '');
     const mine=(own.length ? '<h4 class="market-subhead">Sua oferta</h4>'+frozenNote+arm+own.map(o=>offer(o,true)).join('') : frozenNote)+(own.length ?
       '<h4 class="market-subhead">Ofertas de '+side.toLowerCase()+' da rede</h4>' : '');
