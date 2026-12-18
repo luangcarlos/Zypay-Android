@@ -13,6 +13,7 @@ import { mountIntegrations, unmountIntegrations } from './integrations/ui.js';
 import { startChecks, stopChecks, hasPaymentLink } from './integrations/service.js';
 import { homeStore,subscribe } from './integrations/store.js';
 import { paymentUI, detector } from './payments/ui.js';
+import { mountTestnet } from './payments/testnet-ui.js';
 import { externalKey, sweepQuote, signSweep, sweepReceipt, publish } from './payments/celo.js';
 import { addressOf } from './auth/wallet.js';
 import { usdc } from './payments/rules.js';
@@ -598,8 +599,9 @@ function settingsSelect(t) {
 
 function settingsExtra() {
   if (settingsTab === 'P2P') {
-    queueMicrotask(()=>{p2p.render();trustPanel(access.account,confirmTrust);});
-    return p2pBody();
+    queueMicrotask(()=>{p2p.render();trustPanel(access.account,confirmTrust);
+      mountTestnet($('tnPanel'),{engine:payments.engine,toast:toastVisual,account:access.account});});
+    return p2pBody().replace(/<\/div>$/,'<div id="tnPanel"></div></div>');
   }
   const copy = id =>
     `<button type="button" class="secondary" aria-label="Copiar" data-action="settingsCopy|${id}">${ico('copy')}</button>`;
