@@ -95,7 +95,7 @@ function rows(items = movements.slice(0, 4)) {
   return items
     .map(
       t =>
-        `<div class="movement st-${statusKey(t)}"><span class="bubble ${t[3] ? 'incoming' : ''}">${ico(t[3] ? 'down' : 'up')}</span><div class="details">${t[0]}<small>${t[1]}</small>${t[6] ? `<small>Taxas: ${t[6]}</small>` : ''}${transactionStatus(t)}</div><strong class="${t[3] ? 'incoming' : ''}">${t[2].replace(" · ","<small style=\"display:block;font-weight:400\">")}${t[2].includes(" · ")?"</small>":""}</strong></div>`
+        `<div class="movement st-${statusKey(t)}"><span class="bubble ${t[3] ? 'incoming' : ''}">${ico(t[3] ? 'down' : 'up')}</span><div class="details">${t[0]}<small>${t[1]}</small>${t[6] ? `<small>Taxas: ${t[6]}</small>` : ''}${transactionStatus(t)}</div><strong class="${t[3] ? 'incoming' : 'outgoing'}">${t[2].replace(" · ","<small style=\"display:block;font-weight:400\">")}${t[2].includes(" · ")?"</small>":""}</strong></div>`
     )
     .join('');
 }
@@ -908,7 +908,7 @@ function movementDetail(i) {
   const r = payments.receipt(t[5]);
   const open = !t[5].done && !t[5].failed;
   $('screen').innerHTML =
-    `<button class="link back" data-action="navigate|${back}">${ico('back')} Voltar</button><section class="panel"><div class="receipt-brand">Zypay</div><div class="visual-status receipt-hero st-${statusKey(t)}"><span class="success">${ico('check')}</span><h2>${t[0]}</h2><strong class="receipt-amount">${t[2]}</strong>${transactionStatus(t)}</div>${receiptCards(r.lines)}${open || t[5].failed ? `<button class="secondary" data-action="showOrder|${t[5].id}">${open ? 'Acompanhar a negociação' : 'Ver a falha e a reputação do nó'}</button>` : ''}
+    `<button class="link back" data-action="navigate|${back}">${ico('back')} Voltar</button><section class="panel"><div class="receipt-brand">Zypay</div><div class="visual-status receipt-hero st-${statusKey(t)}"><span class="success">${ico('check')}</span><h2>${t[0]}</h2><strong class="receipt-amount ${t[3] ? 'incoming' : 'outgoing'}">${t[2]}</strong>${transactionStatus(t)}</div>${receiptCards(r.lines)}${open || t[5].failed ? `<button class="secondary" data-action="showOrder|${t[5].id}">${open ? 'Acompanhar a negociação' : 'Ver a falha e a reputação do nó'}</button>` : ''}
       <button class="primary" data-action="shareMovement|${t[5].id}">Compartilhar comprovante (PDF)</button></section>`;
   window.scrollTo(0, 0);
 }

@@ -226,7 +226,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       const rate=d.price||currentPrice(engine)?.price;
       // Taxas pagas por quem enviou: comissão de 0,5% e o gás da Celo (cobrado em USDC).
       const fees=o.sender && o.failed!=='principal' ? fee(d.gross)+(o.cost||o.plan?.cost||0) : 0;
-      movements.push([kindName(o)+(o.sender?' · Saída':' · Entrada'),when(o.created),
+      // Só a transferência Zypay mantém Saída/Entrada no nome; nas demais o sinal e a cor já dizem.
+      movements.push([kindName(o)+(o.kind==='zypay'?(o.sender?' · Saída':' · Entrada'):''),when(o.created),
         (o.sender?'− ':'+ ')+paired(o.failed==='principal'?o.partial||0:amount,rate),!o.sender,o.failed?'failed':o.done?'done':'pending',o,
         fees?paired(fees,rate):'']);
     }
@@ -812,7 +813,6 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
           '<p>São dois envios na Celo: o valor e a comissão. A sobra do gás fica na sua carteira.</p>');
     }
     const payout = o.readyPix && !o.queuedPix && !o.paying && !o.done;
-    if (o.kind==='payPix' && !o.paying && !o.done) html+='<p>A finalização da Celo pode levar dezenas de minutos. O código PIX deve continuar válido. O envio autorizado pode continuar com a tela bloqueada.</p>';
     if (o.queuedPix) html+=btn('cancelQueuedPix','Cancelar autorização pendente','secondary');
     const count=o.plan?.limits.length||o.hashes?.length;
     if (count===3) html+=row('Hash do teste',o.hashes[0]);

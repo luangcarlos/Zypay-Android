@@ -19,6 +19,8 @@ const final = [S.Released, S.Refunded, S.Settled];
 export const fundWindow = 20 * 60000;
 // O mediador só paga um PIX se ainda sobrar este tempo para marcar pago no contrato.
 export const payMargin = 600;
+// Mediador do Pagar PIX: recusa da instituição por mais que isso cancela sem multa.
+export const refuseGrace = 5 * 60000;
 export const tradeKey = async id => E.tradeId(await digest(['Zypay2/escrow/main', id]));
 // v2: o contrato deriva o identificador de (salt, seller, buyer).
 export const tradeSalt = async id => '0x' + await digest(['Zypay2/escrow/v2', id]);
@@ -293,7 +295,8 @@ export class EscrowDesk {
       const info = await provider.inspect(r.code, r.cents);
       const expiresAt = info.expires;
       r.receiver = { name: info.name, bank: info.bank };
-      check(!expiresAt || expiresAt > this.now() + 60 * 60000, 'Código PIX com validade insuficiente para a liquidação.');
+      // Maquininhas geram códigos curtos: 10 min bastam, porque o código vencido no meio cancela sem multa.
+      check(!expiresAt || expiresAt > this.now() + 10 * 60000, 'Código PIX com validade insuficiente para a liquidação.');
       await provider.funds(r.cents);
     }
     // Cliente atualizado e v2 publicada: a negociação vai para a v2 (contestação com prazo).
@@ -455,17 +458,38 @@ export class EscrowDesk {
     }
     const provider = await this.bank(this.e.account.id, t.binding);
     if (c.state === S.Funded && !t.paying) {
-      check(now < c.payBy - payMargin, 'Prazo insuficiente para pagar o PIX com segurança.');
-      await provider.decode(t.code, t.cents);
-      await provider.funds(t.cents);
-      t.paying = this.now(); t.step = 'USDC do cliente travado. Pagando o PIX…';
-      await this.save();
-      t.payout = await provider.pay(t.code, t.cents, t.id, async () => {
-        const again = await this.read(t);
-        check(again.state === S.Funded && await this.c.time() < again.payBy - 120, 'Prazo do escrow encerrado antes do PIX.');
-        t.approving = true; await this.save();
-      });
-      await this.save();
+      try {
+        check(now < c.payBy - payMargin, 'Prazo insuficiente para pagar o PIX com segurança.');
+        await provider.decode(t.code, t.cents);
+        await provider.funds(t.cents);
+        t.paying = this.now(); t.step = 'USDC do cliente travado. Pagando o PIX…';
+        await this.save();
+        t.payout = await provider.pay(t.code, t.cents, t.id, async () => {
+          const again = await this.read(t);
+          check(again.state === S.Funded && await this.c.time() < again.payBy - 120, 'Prazo do escrow encerrado antes do PIX.');
+          t.approving = true; await this.save();
+        });
+        delete t.refusedSince;
+        await this.save();
+      } catch (err) {
+        // Nenhum PIX saiu (a aprovação não começou). Código vencido (comum em maquininhas),
+        // recusa que dura 5 min ou prazo curto: o mediador desiste sem multa antes do prazo.
+        // O USDC e a comissão voltam ao cliente e a caução ao mediador (decisão do Luan, 18/12).
+        if (t.approving) throw err;
+        delete t.paying;
+        t.refusedSince ||= this.now();
+        const expired = /vencido|validade/i.test(err.message);
+        const stuck = this.now() - t.refusedSince > refuseGrace || now >= c.payBy - payMargin;
+        if (now < c.payBy - 60 && (expired || stuck)) {
+          t.error = err.message; t.cancelled = this.now();
+          t.step = 'A instituição recusou o código PIX (vencido ou inválido). Devolvendo o USDC ao cliente, sem multa…';
+          await this.save();
+          await this.tx(t, E.calls.act(t.trade, E.Action.Cancel));
+          return;
+        }
+        await this.save();
+        throw err;
+      }
     }
     if (c.state === S.Funded && t.paying) {
       if (!t.end) t.end = await provider.paid(t.payout || t.id, t.cents, t.code) || '';
