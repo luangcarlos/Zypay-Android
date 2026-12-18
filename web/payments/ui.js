@@ -4,7 +4,7 @@
 // tela da ordem (com e sem escrow), comprovante e notificações de pagamento.
 // Componentes, estados e textos padrão: pwa/kit.js. Regras: GUIA-INTERFACE.md.
 // =============================================================================
-import { startEngine, pending, status, canStop, old } from './engine.js';
+import { startEngine, pending, status, canStop, old, cancelable } from './engine.js';
 import {listenApi} from '../api/service.js';
 import { brl, usdc, units, invoiceCode, pixCode, commissionAddress, check, fee, liquidityShortage, pageOf } from './rules.js';
 import { balance } from './celo.js';
@@ -381,8 +381,14 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (!engine) return `<p role="status">${esc(reason || 'Abrindo pagamentos. Se houver outra aba desta conta, use-a ou feche-a.')}</p>`;
     // Cobranças geradas a pedido de um contato só aparecem quando o pagador se conecta.
     const list = [...engine.state.orders.filter(o=>pending(o) && !(live && old(o)) && !(o.contact && !o.peer)),...(engine.state.escrows||[]).filter(pending)];
-    return list.length ? `<section class="panel"><h3>Em andamento</h3>${list.map(o=>
+    return list.length ? `<section class="panel"><h3>Em andamento</h3>${secretNote()}${list.map(o=>
       btn('showOrder|'+o.id,kindName(o)+' · '+esc(status(o))+(o.api?' · API':''),'secondary')).join('')}</section>`:'';
+  }
+  // Conta com senha de transações e app reaberto: as etapas assinadas das negociações em
+  // andamento esperam a senha. Um aviso com o botão aparece na lista e na tela da ordem.
+  function secretNote() {
+    return engine?.escrow?.needsSecret() ? '<p class="error">Há negociações em andamento esperando a sua senha de transações para continuar sozinhas.</p>'+
+      btn('armMediation','Confirmar senha e continuar') : '';
   }
   // Contestações abertas viram notificação (uma por negociação) com o caminho para concluir.
   function disputeNotes() {
@@ -480,6 +486,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       }
       const action = e.state.orders.find(o=>o.maker && !o.done && (o.credit&&!o.hashes || o.readyPix&&!o.paying));
       if (action && notice!==action.id) { notice=action.id; toast('Autorize a operação pendente em Transferências.'); }
+      if (e.escrow?.needsSecret() && notice!=='secret') { notice='secret'; toast('Confirme a senha de transações em Transferências para concluir as negociações em andamento.',false); }
       update();
     },unlocked);
   }
@@ -755,7 +762,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (o.done) html+=row('Conclusão',when(o.done));
     const open=!o.done && !o.failed;
     const v2=!!c.disputeWindow;
-    if (open && client && o.kind==='receivePix' && st===State.Funded && !o.pending && o.code) {
+    if (open && client && o.kind==='receivePix' && st===State.Funded && !o.pending && o.code && !o.cancelling) {
       html+=(v2 ? '<p>O USDC já está travado no contrato. Quando o PIX cair na instituição do mediador, o USDC é liberado sozinho. Se o PIX não cair no prazo, abre-se uma contestação e você recebe um código novo.</p>' :
         '<p>O USDC já está travado no contrato. O mediador libera assim que o PIX cair na instituição dele. Se ele não liberar, marque o PIX como pago: sem liberação em 6 h, você resgata o USDC e a caução.</p>')+
         codeBox(o.code,'PIX Copia e Cola');
@@ -775,9 +782,12 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (open && client && o.kind==='payPix' && st===State.Paid) acts.push(['escrowAct|'+Action.Dispute,'Contestar: o PIX não chegou','secondary']);
     if (open && !client && o.kind==='receivePix' && st===State.Disputed) acts.push(['escrowAct|'+Action.Release,'Liberar o USDC mesmo assim','secondary']);
     if (open && !client && o.kind==='payPix' && st===State.Disputed) acts.push(['escrowAct|'+Action.Cancel,'Desistir e devolver o USDC ao cliente','link']);
+    const stop=engine.escrow?.cancelOption(o);
+    if (stop) acts.push(['escrowCancel','Cancelar operação','secondary']);
+    if (open) html+=secretNote();
     if (acts.length && access.account.protected) html+=field('escrowSecond','Senha de transações','Confirme sua senha de transações','password');
-    for (const [a,t,s] of acts) html+=btn(a,t,s);
     if (automatic(o)) html+=btn('autoTransfer','Transferir');
+    for (const [a,t,s] of acts) html+=btn(a,t,s);
     panel(html);
     current=o;
     quote=null;
@@ -860,6 +870,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         html+=btn('prepareOrder','Conferir valor e taxas');
     }
     if (canStop(o)) html+=btn('stopAfterTest','Encerrar após o teste','secondary');
+    if (cancelable(o)) html+=btn('cancelOrder','Cancelar operação','secondary');
     // Falhas e fraudes são registradas e denunciadas automaticamente pelo motor (sem botão).
     // Sem "Consultar andamento" (pedido do Luan, 18/12): o motor avança a ordem sozinho a cada 10 s e a tela
     // se atualiza; erros passageiros da tentativa não aparecem embaixo (a falha final aparece no estado).
@@ -1053,7 +1064,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         if (!engine) return;
         const box=processing();
         const second=await box.secret('Autorizar mediação automática',
-          'Informe sua senha de transações. Enquanto esta aba estiver aberta e houver oferta sua, as negociações serão atendidas sem aprovação manual.','Confirmar');
+          'Informe sua senha de transações. Enquanto o app estiver aberto, as suas ofertas e as negociações em andamento seguem sem aprovação manual.','Confirmar');
         if (second===null) return;
         box.text('Conferindo…');
         try { await engine.armMediation(second,Date.now()+15*60000+7200000); box.finish(true,'Mediação automática ativa.',()=>update()); }
@@ -1084,6 +1095,23 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         if ($('escrowSecond')) $('escrowSecond').value='';
         if (!o?.escrow || !await ask('Desistir da contestação?','O USDC volta ao mediador. Só faça isso se o PIX não foi e não será pago.','Desistir') || current!==o) return;
         execute(e=>e.escrow.giveUp(o,second),()=>show(o));
+      },
+      escrowCancel:async()=>{
+        const o=current, second=$('escrowSecond')?.value;
+        if ($('escrowSecond')) $('escrowSecond').value='';
+        const opt=engine?.escrow?.cancelOption(o);
+        if (!opt || !await ask('Cancelar operação?',opt.text,'Cancelar operação') || current!==o) return;
+        const box=processing();
+        box.title('Cancelando…');
+        try { await engine.escrow.cancel(o,second); box.finish(true,status(o),()=>show(o)); }
+        catch (err) { box.finish(false,err.message,()=>show(o),'',true); }
+      },
+      cancelOrder:async()=>{
+        const o=current;
+        const text=o.kind==='receivePix' ? 'A cobrança deixa de ser acompanhada. Só cancele se ninguém pagou: um PIX pago depois fica com o mediador.' :
+          'A ordem é encerrada e nenhum valor sai da sua carteira.';
+        if (!cancelable(o) || !await ask('Cancelar operação?',text,'Cancelar operação') || current!==o) return;
+        execute(e=>e.cancelOrder(o),()=>show(o));
       },
       escrowRefresh:()=>{const o=current;execute(e=>e.escrow.step(o),()=>show(o));},
       cancelQueuedPix:()=>{

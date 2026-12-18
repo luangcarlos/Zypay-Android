@@ -53,10 +53,11 @@ export function mainnetChain() {
     },
     async mined(hash) {
       const rpc = await mainnet();
-      for (let i = 0; i < 100; i++) {
+      // A Celo fecha blocos a cada ~1 s: consulta a cada 1 s no começo e depois a cada 3 s (5 min no total).
+      for (let i = 0; i < 115; i++) {
         const r = await rpc('eth_getTransactionReceipt', hash).catch(() => null);
         if (r) { check(r.status === '0x1', 'Transação do escrow revertida na Celo. Hash: ' + hash); return r; }
-        await pause(3000);
+        await pause(i < 30 ? 1000 : 3000);
       }
       throw Error('Sem confirmação da Celo em 5 minutos. Hash: ' + hash);
     },

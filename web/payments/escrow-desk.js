@@ -76,6 +76,114 @@ export class EscrowDesk {
     this.running = false;
     this.ready = new Map();
     this.hasSession = deps.hasSession || hasSession;
+    // live: o motor do app pede rodadas extras logo após cada avanço (os testes chamam tick() à mão).
+    this.live = !!deps.live;
+    this.secrets = new Map();
+    // Ao reabrir o app, as negociações abertas são consultadas na hora, sem a espera das falhas anteriores.
+    for (const t of this.list) if (!t.done && !t.failed) { delete t.next; t.tries = 0; }
+  }
+  // Rodada extra do tick (mensagem do outro lado, etapa concluída ou PIX aguardando confirmação).
+  poke(ms = 300) {
+    if (!this.live) return;
+    clearTimeout(this.poked);
+    this.poked = setTimeout(() => { this.tick().then(() => this.e.changed(), () => {}); }, ms);
+  }
+  stop() { this.live = false; clearTimeout(this.poked); }
+  // Conta com senha de transações e app reaberto: sem a senha confirmada, as etapas que precisam
+  // de assinatura (marcar pago, liberar, resgatar, cancelar) ficam paradas. A tela pede a senha.
+  needsSecret() {
+    return !!(this.e.account.protected && !this.e.mediationSecret?.() && this.list.some(t => t.trade && !t.done && !t.failed));
+  }
+  // Cancelamento pedido pelo usuário: o que dá para fazer agora sem mudar o contrato.
+  // Devolve null quando não há cancelamento possível nesta etapa.
+  cancelOption(t) {
+    if (!t?.escrow || t.done || t.failed || t.cancelling) return null;
+    const st = t.chain?.state ?? S.None;
+    if (t.role === 'client' && t.kind === 'payPix') {
+      if (!t.funded && st <= S.Open) return { text: 'A operação é encerrada e nenhum valor sai da sua carteira. A caução volta ao mediador.' };
+      if (st <= S.Funded) return { text: 'O mediador é avisado e, se ainda não enviou o PIX à instituição, devolve o seu USDC e a comissão na hora. Se o PIX já foi enviado, o cancelamento é recusado.' };
+      return null;
+    }
+    if (t.role === 'client' && t.kind === 'receivePix') {
+      if (st <= S.Paid) return { text: 'O USDC travado volta ao mediador. Só cancele se ninguém pagou o QR: um PIX pago depois do cancelamento fica com o mediador.' };
+      return null;
+    }
+    if (t.role === 'mediator' && t.kind === 'payPix') {
+      if (t.paying || t.payout || t.end || t.approving) return null;
+      if (st <= S.Open) return { text: 'A negociação é encerrada e a caução volta à sua carteira.' };
+      if (st === S.Funded) return { text: 'O PIX não será pago. O USDC e a comissão voltam ao cliente e a caução volta à sua carteira, sem multa.' };
+    }
+    return null;
+  }
+  async cancel(t, second) {
+    const opt = this.cancelOption(t);
+    check(opt, 'Esta operação não pode mais ser cancelada.');
+    if (second) this.secrets.set(t.trade, second);
+    const st = t.chain?.state ?? S.None;
+    if (t.role === 'client' && t.kind === 'payPix' && !t.funded && st <= S.Open) {
+      Object.assign(t, { failed: this.now(), cancelled: this.now(), error: 'Operação cancelada por você. Nenhum valor saiu da sua carteira.' });
+      delete t.pending;
+      t.step = t.error;
+      await this.save();
+      this.e.mesh.request(t.peer, t.id, 'esAbort', { id: t.id }).catch(() => {});
+      return t;
+    }
+    if (t.role === 'client' && t.kind === 'payPix') {
+      const c = await this.read(t);
+      t.chain = c;
+      if (c.state === S.Funded && await this.c.time() > c.payBy) { t.next = 0; await this.wait(t); return t; }
+      const r = await withTimeout(this.e.mesh.request(t.peer, t.id, 'esAbort', { id: t.id }), 20000)
+        .catch(err => ({ ok: false, reason: /desconhecida/.test(err.message) ? 'O mediador usa uma versão anterior do app, sem cancelamento.' : 'O mediador não respondeu.' }));
+      const until = c.payBy ? ' Se o PIX não for pago até ' + new Date(c.payBy * 1000).toLocaleString('pt-BR') + ', o USDC volta sozinho com a caução do mediador.' : '';
+      check(r?.ok === true, (r?.reason || 'O mediador recusou o cancelamento.') + until);
+      t.step = 'Cancelamento aceito pelo mediador. Aguardando a devolução do USDC…';
+      t.cancelling = this.now();
+      await this.save();
+      await this.wait(t);
+      return t;
+    }
+    if (t.role === 'client' && t.kind === 'receivePix') {
+      if (st >= S.Funded) {
+        const r = await withTimeout(this.e.mesh.request(t.peer, t.id, 'esStatus', { id: t.id }), statusWait).catch(() => null);
+        check(!r?.received, 'O mediador já recebeu o PIX. O USDC será liberado para você.');
+      }
+      t.cancelling = this.now();
+      t.step = 'Cancelando: o USDC volta ao mediador…';
+      await this.save();
+      this.e.mesh.request(t.peer, t.id, 'esAbort', { id: t.id }).catch(() => {});
+      await this.wait(t);
+      return t;
+    }
+    t.aborting = this.now();
+    t.step = 'Cancelando a negociação…';
+    await this.save();
+    await this.wait(t);
+    return t;
+  }
+  // Roda o tick até a negociação encerrar (ou 90 s).
+  async wait(t) {
+    for (let i = 0; i < 60 && !t.done && !t.failed; i++) {
+      t.next = 0;
+      if (!this.running) await this.tick();
+      if (t.done || t.failed) break;
+      await new Promise(r => setTimeout(r, 1500));
+    }
+    if (t.done || t.failed) this.secrets.delete(t.trade);
+    if (t.error && !t.done && !t.failed) throw Error(t.error);
+  }
+  // Mediador: o cliente pediu para cancelar. Só aceita se nenhum PIX foi enviado.
+  async abort(t) {
+    if (t.done || t.failed) return { ok: true };
+    if (t.kind === 'receivePix') { t.aborting = this.now(); await this.save(); this.poke(); return { ok: true }; }
+    if (t.paying || t.payout || t.end || t.approving) return { ok: false, reason: 'O mediador já enviou o PIX à instituição.' };
+    const c = await this.read(t);
+    if (c.state === S.Funded && await this.c.time() >= c.payBy - 60) return { ok: false, reason: 'O prazo do escrow está no fim.' };
+    if (c.state > S.Funded) return { ok: false, reason: 'O PIX já foi marcado como pago.' };
+    t.aborting = this.now();
+    t.step = 'O cliente cancelou. Devolvendo o USDC ao cliente…';
+    await this.save();
+    this.poke();
+    return { ok: true };
   }
   get list() { return this.e.state.escrows; }
   get address() { return this.e.account.address.toLowerCase(); }
@@ -117,7 +225,9 @@ export class EscrowDesk {
   knows(ref) { return this.list.some(t => t.id === ref && !t.done && !t.failed); }
   async save() { await this.e.save(); }
   wallet(fn, second, cents, ref) {
-    return this.authorize(this.e.account, null, fn, second ?? this.e.mediationSecret?.() ?? undefined, { kind: 'payPix', cents, ref });
+    // Senha digitada no cancelamento: só na memória desta aba, nunca no diário.
+    const typed = ref && this.secrets.get(ref);
+    return this.authorize(this.e.account, null, fn, second ?? typed ?? this.e.mediationSecret?.() ?? undefined, { kind: 'payPix', cents, ref });
   }
   contract(t) { return t?.contract || this.c.escrow; }
   v2(t) { return !!t?.contract && t.contract === this.c.escrowV2; }
@@ -243,9 +353,15 @@ export class EscrowDesk {
     const c = await this.read(t);
     t.chain = c;
     if (c.state === S.None) {
-      if (this.now() > t.created + lockWait) { t.failed = this.now(); t.error = 'O mediador não travou no escrow a tempo. Nenhum valor saiu da sua carteira.'; await this.save(); }
+      if (this.now() > t.created + lockWait) {
+        t.failed = this.now();
+        t.error = t.cancelling ? 'Operação cancelada por você. Nenhum valor saiu da sua carteira.' : 'O mediador não travou no escrow a tempo. Nenhum valor saiu da sua carteira.';
+        await this.save();
+      }
       return;
     }
+    // Cancelado antes da trava: assim que o USDC do mediador trava, ele volta (Receber PIX).
+    if (t.cancelling && t.kind === 'receivePix') { delete t.pending; await this.save(); return; }
     try {
       if (t.kind === 'receivePix') {
         E.checkLock(c, { seller: t.mediator, buyer: this.address, amount: t.gross, mediatorSells: true, state: S.Funded });
@@ -265,7 +381,7 @@ export class EscrowDesk {
     await this.save();
     this.e.changed();
   }
-  canFund(t) { return t?.role === 'client' && t.kind === 'payPix' && !t.pending && !t.funded && !t.done && !t.failed && this.now() < t.expires - 120000; }
+  canFund(t) { return t?.role === 'client' && t.kind === 'payPix' && !t.pending && !t.funded && !t.done && !t.failed && !t.cancelling && this.now() < t.expires - 120000; }
   // Cliente do Pagar PIX: trava o USDC (um clique em Transferir).
   async fund(t, second) {
     check(this.canFund(t), 'Esta negociação não aceita mais o depósito.');
@@ -273,6 +389,7 @@ export class EscrowDesk {
     E.checkLock(c, { seller: this.address, buyer: t.mediator, amount: t.gross - fee(t.gross), mediatorSells: false, state: S.Open });
     t.step = 'Travando o USDC no escrow…'; this.e.changed();
     await this.approve(t, t.gross, second);
+    check(!t.failed, 'Operação cancelada.');
     await this.tx(t, E.calls.fund(t.trade), second);
     t.funded = this.now();
     t.step = 'USDC travado. O mediador vai pagar o PIX.';
@@ -324,8 +441,9 @@ export class EscrowDesk {
       if (action === 'esPaid' && t.role === 'client' && receiptValid(r.end)) t.receipt = r.end;
       if (action === 'esFunded' && t.role === 'mediator' && Array.isArray(r.watchers))
         t.watchers = r.watchers.filter(n => peer(n) && n !== from && n !== this.e.me).slice(0, 3);
-      t.wake = true; await this.save(); return true;
+      t.wake = true; await this.save(); this.poke(); return true;
     }
+    if (action === 'esAbort' && t.role === 'mediator') return this.abort(t);
     // v2 (Receber PIX automático):
     // - esStatus: o cliente pergunta se o PIX caiu; durante a contestação recebe o código novo.
     // - esDispute: o mediador avisa o cliente da contestação e manda o código para concluir.
@@ -338,7 +456,7 @@ export class EscrowDesk {
     }
     if (action === 'esDispute' && t.role === 'client' && t.kind === 'receivePix') {
       if (typeof r.code === 'string' && pixCode(r.code).cents === t.cents) t.disputeCode = r.code;
-      t.wake = true; await this.save(); this.e.changed(); return true;
+      t.wake = true; await this.save(); this.e.changed(); this.poke(); return true;
     }
     if (action === 'esCancel' && t.role === 'mediator' && this.v2(t) && typeof r.sig === 'string' && /^0x[0-9a-f]{130}$/i.test(r.sig)) {
       // O contrato confere que a assinatura é do cliente (buyer).
@@ -360,13 +478,18 @@ export class EscrowDesk {
   // Cliente: desiste da contestação (o USDC volta ao mediador). Sem gás, a assinatura vai ao mediador.
   async giveUp(t, second) {
     check(t?.role === 'client' && this.v2(t) && t.chain?.state === S.Disputed && !t.done, 'Não há contestação aberta.');
+    await this.buyerCancel(t, second);
+    await this.step(t).catch(() => {});
+    await this.save();
+  }
+  // Cliente do Receber PIX (buyer) devolve o USDC ao mediador. Sem gás, a assinatura vai ao mediador (v2).
+  async buyerCancel(t, second) {
     try { await this.tx(t, E.calls.act(t.trade, E.Action.Cancel), second); }
-    catch {
+    catch (err) {
+      if (!this.v2(t) || /senha/i.test(err.message)) throw err;
       const sig = await this.wallet(secret => E.signAction(secret, this.c.chain, this.contract(t), t.trade, E.Action.Cancel), second, t.cents, t.trade);
       await this.e.mesh.request(t.peer, t.id, 'esCancel', { id: t.id, sig });
     }
-    await this.step(t).catch(() => {});
-    await this.save();
   }
 
   // Mediador: trava no escrow e devolve o QR (Receber PIX) ou a caução (Pagar PIX).
@@ -438,6 +561,13 @@ export class EscrowDesk {
   }
   async lock(t, o, { gross, f, bond, id }) {
     const sell = t.kind === 'receivePix';
+    if (t.aborting || t.failed) {
+      // O cliente cancelou antes da trava: nada vai ao contrato e a oferta recupera o valor.
+      if (!t.failed) Object.assign(t, { failed: this.now(), error: 'Cancelada pelo cliente antes da trava no escrow.' });
+      o.qty += gross; o.closed = false;
+      await this.save();
+      return;
+    }
     try {
       if (sell) {
         // Quem recebe sem USDC ganha um adiantamento para o gás do "PIX pago" e do resgate.
@@ -478,18 +608,25 @@ export class EscrowDesk {
 
   // Automação de cada lado, chamada pelo tick do motor.
   async tick() {
-    if (this.running || !this.e.unlocked?.()) return;
+    if (!this.e.unlocked?.()) return;
+    if (this.running) { this.again = true; return; }
     this.running = true;
+    this.again = false;
+    let soon = false;
     try {
       await this.watchTick().catch(() => {});
       await this.refundTick().catch(() => {});
       for (const t of this.list) {
         if (!t.trade || t.done || t.failed || Date.now() < (t.next || 0)) continue;
+        const before = (t.chain?.state ?? -1) + '|' + t.step;
         try { if (t.pending) { await this.verifyLock(t); continue; } await this.step(t); delete t.error; t.tries = 0; }
         catch (err) { t.error = err.message; t.tries = (t.tries || 0) + 1; t.next = Date.now() + Math.min(30000 * 2 ** (t.tries - 1), 600000); }
+        // Avançou (ou o PIX aguarda a instituição): a próxima consulta sai em segundos, não em 10 s.
+        if (!t.done && !t.failed && !t.error && (before !== (t.chain?.state ?? -1) + '|' + t.step || t.soon > this.now())) soon = true;
       }
       await this.save();
     } finally { this.running = false; }
+    if (this.again || soon) this.poke(this.again ? 500 : 2500);
   }
   // Vigia (sugestão 6): manda a contestação pré-assinada do cliente se o mediador marcou pago,
   // não apresentou o comprovante e o cliente não liberou perto do prazo.
@@ -566,7 +703,15 @@ export class EscrowDesk {
     const provider = await this.bank(this.e.account.id, t.binding);
     if (!t.credit && t.ref && await provider.received(t.ref, t.cents)) { t.credit = this.now(); await this.save(); }
     for (const ref of t.retryRefs || []) if (!t.credit && await provider.received(ref, t.cents)) { t.credit = this.now(); await this.save(); }
-    if (t.credit) { t.step = 'PIX confirmado. Liberando o USDC…'; await this.tx(t, E.calls.act(t.trade, E.Action.Release)); return; }
+    if (t.credit) {
+      t.step = 'PIX confirmado. Liberando o USDC…';
+      await this.tx(t, E.calls.act(t.trade, E.Action.Release));
+      // Avisa o cliente para ele ver a conclusão na hora (sem esperar a próxima consulta).
+      this.e.mesh.request(t.peer, t.id, 'esPaid', { id: t.id }).catch(() => {});
+      return;
+    }
+    // Nos primeiros 3 min do QR, a instituição é consultada a cada poucos segundos.
+    if (c.state === S.Funded) t.soon = t.created + 180000;
     if (this.v2(t)) {
       // Receber PIX automático: sem PIX no prazo, contesta sozinho e manda um código novo ao
       // cliente; se o PIX cair durante a contestação, libera (acima). Vencidas as 72 h, recupera tudo.
@@ -594,6 +739,17 @@ export class EscrowDesk {
   }
   // Mediador do Pagar PIX (compra USDC): paga o PIX depois do USDC travado e marca pago.
   async buyStep(t, c, now) {
+    // Cancelamento (botão do mediador ou pedido do cliente) antes de qualquer PIX: sem multa.
+    if (t.aborting && !t.paying && !t.payout && (c.state === S.Open || c.state === S.Funded && now < c.payBy - 60)) {
+      t.step = 'Cancelando: o USDC volta ao cliente e a caução à sua carteira…';
+      await this.tx(t, E.calls.act(t.trade, E.Action.Cancel)); return;
+    }
+    // App do mediador fechado durante todo o prazo: nenhum PIX saiu. Devolve o USDC ao cliente
+    // (com a caução, como o contrato manda) em vez de esperar o cliente abrir o app.
+    if (c.state === S.Funded && !t.paying && !t.payout && now > c.payBy) {
+      t.step = 'O prazo para pagar o PIX terminou sem pagamento. Devolvendo o USDC ao cliente…';
+      await this.tx(t, E.calls.reclaim(t.trade)); return;
+    }
     if (c.state === S.Open) {
       if (this.now() > t.expires) { t.step = 'O cliente não travou o USDC. Recuperando a caução…'; await this.tx(t, E.calls.act(t.trade, E.Action.Cancel)); return; }
       t.step = 'Caução travada. Aguardando o cliente travar o USDC.'; return;
@@ -604,6 +760,7 @@ export class EscrowDesk {
         check(now < c.payBy - payMargin, 'Prazo insuficiente para pagar o PIX com segurança.');
         await provider.decode(t.code, t.cents);
         await provider.funds(t.cents);
+        if (t.aborting) return;
         t.paying = this.now(); t.step = 'USDC do cliente travado. Pagando o PIX…';
         await this.save();
         t.payout = await provider.pay(t.code, t.cents, t.id, async () => {
@@ -649,6 +806,8 @@ export class EscrowDesk {
         await this.sendReceipt(t);
         return;
       }
+      // Nos primeiros 3 min a confirmação é consultada a cada poucos segundos.
+      t.soon = t.paying + 180000;
       t.step = 'PIX enviado. Aguardando a confirmação da instituição.'; return;
     }
     if (c.state === S.Paid && now > c.releaseBy) { t.step = 'Sem contestação em 6 h. Recebendo o USDC…'; await this.tx(t, E.calls.claim(t.trade)); return; }
@@ -666,6 +825,10 @@ export class EscrowDesk {
   }
   // Cliente do Receber PIX.
   async receiveStep(t, c, now) {
+    if (t.cancelling && [S.Funded, S.Paid].includes(c.state)) {
+      t.step = 'Cancelando: o USDC volta ao mediador…';
+      await this.buyerCancel(t); return;
+    }
     if (this.v2(t)) {
       if (c.state === S.Disputed && c.unpaid) {
         t.disputed ||= this.now();
@@ -702,7 +865,9 @@ export class EscrowDesk {
       // Automático (sugestão 6): com o comprovante do PIX, libera; sem ele perto do prazo, contesta.
       // Contestado sem comprovante, libera assim que ele chegar (o mediador não perde nada).
       if ((c.state === S.Paid || c.state === S.Disputed && !c.unpaid) && receiptValid(t.receipt)) {
-        t.step = 'PIX pago pelo mediador. Concluindo…'; await this.tx(t, E.calls.act(t.trade, E.Action.Release)); return;
+        t.step = 'PIX pago pelo mediador. Concluindo…'; await this.tx(t, E.calls.act(t.trade, E.Action.Release));
+        this.e.mesh.request(t.peer, t.id, 'esPaid', { id: t.id }).catch(() => {});
+        return;
       }
       if (c.state === S.Paid && now > c.releaseBy - clientLead) {
         t.step = 'Conferindo o pagamento do PIX…'; await this.tx(t, E.calls.act(t.trade, E.Action.Dispute)); return;

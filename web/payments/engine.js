@@ -35,6 +35,8 @@ export const backoff = n => Math.min(30000*2**Math.max(0,n-1),1800000);
 export const old = o => !o.escrow && o.expires <= now() && !o.txs && !o.hashes && !o.credit && !o.pixPaid;
 export const canStop=o=>['payPix','zypay'].includes(o.kind) && o.sender && o.txs && (o.plan || o.txs.length===3) && !o.probeAck &&
   !o.txs[1]?.attempts && !o.txs[1]?.sent;
+export const cancelable=o=>!o.escrow && !o.done && !o.failed && !o.archived && pending(o) && !o.txs && !o.hashes && !o.credit &&
+  !o.pixPaid && !o.paying && !o.payout && !o.readyPix && !o.queuedPix && !o.confirmed;
 export const frozen = 'Parte do seu saldo USDC está congelada nas suas ofertas do Mercado. Cancele a oferta ou transfira um valor menor.';
 export const pending = o => !o.done && !o.failed && (o.escrow || !old(o) || o.kind === 'receivePix' && o.ref);
 export function status(o) {
@@ -73,7 +75,7 @@ export function startEngine(account,active,notify,unlocked) {
   const validSession = () => !ctl.signal.aborted && active();
   navigator.locks.request(lockKey(account.id), {signal:ctl.signal}, async () => {
     const db = await journal(account.id);
-    let e, handle;
+    let e, handle, wake;
     try {
       let identity;
       for (let i=0;i<80 && validSession();i++) {
@@ -89,13 +91,21 @@ export function startEngine(account,active,notify,unlocked) {
       e.testnet=new Testnet(e);
       // Escrow da rede principal: negociações PIX com mediadores que anunciam escrow:1.
       // Os testes do fluxo anterior desligam o escrow com ZYPAY_LEGACY_ONLY.
-      if (escrowActive() && !globalThis.ZYPAY_LEGACY_ONLY) e.escrow=new EscrowDesk(e,mainnetChain());
+      if (escrowActive() && !globalThis.ZYPAY_LEGACY_ONLY) e.escrow=new EscrowDesk(e,mainnetChain(),{live:true});
       e.changed();
-      handle = setInterval(()=>{e.tick();e.testnet.tick().catch(()=>{});e.escrow?.tick().then(()=>e.changed(),()=>{});},10000);
-      e.tick();
+      const round=()=>{e.tick();e.testnet.tick().catch(()=>{});e.escrow?.tick().then(()=>e.changed(),()=>{});};
+      handle = setInterval(round,10000);
+      // Ao abrir (ou voltar ao app e à internet), as ordens em andamento são consultadas na hora,
+      // sem esperar o primeiro intervalo de 10 s (o celular pausa os temporizadores em segundo plano).
+      wake = ()=>{ if (document.visibilityState!=='hidden') round(); };
+      document.addEventListener('visibilitychange',wake);
+      addEventListener('online',wake);
+      round();
       await new Promise(resolve=>ctl.signal.addEventListener('abort',resolve,{once:true}));
     } finally {
       clearInterval(handle);
+      if (wake) { document.removeEventListener('visibilitychange',wake); removeEventListener('online',wake); }
+      e?.escrow?.stop?.();
       if (e) {
         e.revoke();
         e.mesh.stop();
@@ -234,7 +244,7 @@ export class Engine {
     // Vale enquanto houver oferta própria aberta (o prazo é renovado com o app aberto) ou
     // negociação em mediação; sem nenhuma, cai no prazo da autorização.
     const active=this.state.offers?.some(o=>!o.closed && o.expires>now()) ||
-      this.state.orders?.some(o=>o.maker && pending(o)) || (this.state.escrows||[]).some(t=>t.maker && !t.done && !t.failed);
+      this.state.orders?.some(o=>o.maker && pending(o)) || (this.state.escrows||[]).some(t=>!t.done && !t.failed);
     if (this.mediation && (active || this.mediation.until>now())) return this.mediation.second;
     this.mediation=null;
     return null;
@@ -917,6 +927,16 @@ export class Engine {
       delete o.txs;
       await this.saveReputation();
     }
+  }
+  // Ordem sem nenhum valor movimentado (sem USDC enviado nem PIX confirmado): o usuário encerra.
+  async cancelOrder(o) {
+    check(cancelable(o),'Esta ordem já movimentou valores e não pode mais ser cancelada.');
+    o.stopped=true;
+    this.dropSigner(o);
+    this.payouts.delete(o.id);
+    o.failed=now();
+    o.error='Ordem cancelada por você. Nenhum valor saiu da sua carteira.';
+    await this.saveReputation();
   }
   async stopAfterTest(o) {
     check(canStop(o),'O restante já foi autorizado. Confira o andamento.');
