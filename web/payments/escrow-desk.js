@@ -109,6 +109,8 @@ export class EscrowDesk {
     const r = this.ready.get(o.id);
     return r?.at > this.now() - readyLife ? r.qty : 0;
   }
+  // Motivo informado pelo mediador quando nenhuma oferta está pronta (para mostrar ao cliente).
+  reason(offers) { return offers.map(o => this.ready.get(o.id)?.reason).find(Boolean) || ''; }
   probing(offers) { return offers.some(o => o.escrow === 1 && this.ready.get(o.id)?.asked > this.now() - 15000 && !this.readyQty(o)); }
   // Mediador: responde se pode abrir agora (assinatura automática, saldo e oferta vigente).
   async readyCheck(from, r) {

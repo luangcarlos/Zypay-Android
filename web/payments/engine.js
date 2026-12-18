@@ -227,7 +227,11 @@ export class Engine {
     this.mediation={second,until};
   }
   mediationSecret() {
-    if (this.mediation && this.mediation.until>now()) return this.mediation.second;
+    // Vale enquanto houver oferta própria aberta (o prazo é renovado com o app aberto) ou
+    // negociação em mediação; sem nenhuma, cai no prazo da autorização.
+    const active=this.state.offers?.some(o=>!o.closed && o.expires>now()) ||
+      this.state.orders?.some(o=>o.maker && pending(o)) || (this.state.escrows||[]).some(t=>t.maker && !t.done && !t.failed);
+    if (this.mediation && (active || this.mediation.until>now())) return this.mediation.second;
     this.mediation=null;
     return null;
   }

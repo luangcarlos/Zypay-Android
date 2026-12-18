@@ -183,7 +183,9 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     const pool=escrowOffers(f.kind);
     if (pool.length) engine.escrow.probe(pool).catch(()=>{});
     const max=engine ? liquidity(f.kind) : 0, over=liquidityOver();
-    const text=!engine ? '' : !max && engine.escrow?.probing(pool) ? 'Confirmando que o mediador está pronto…' : over ? liquidityShortage(max) :
+    const why=!max && pool.length ? engine?.escrow?.reason(pool) : '';
+    const text=!engine ? '' : !max && engine.escrow?.probing(pool) ? 'Confirmando que o mediador está pronto…' :
+      why ? 'Há oferta no Mercado, mas o mediador não está pronto agora: '+why : over ? liquidityShortage(max) :
       max>0 ? 'Liquidez disponível no Mercado: até '+brl(max)+' por operação.' : liquidityShortage(0);
     if (f.hint.textContent!==text) f.hint.textContent=text;
     f.hint.className=over||engine&&!max ? 'error' : 'hint';
@@ -247,8 +249,10 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       const pool=escrowOffers(notice.dataset.kind);
       if (pool.length) engine.escrow.probe(pool).catch(()=>{});
       const max=liquidity(notice.dataset.kind);
+      const why=!max && pool.length ? engine?.escrow?.reason(pool) : '';
       notice.textContent=max ? 'Há ofertas no Mercado. O valor de cada operação é limitado à liquidez disponível.' :
         engine?.escrow?.probing(pool) ? 'Confirmando que o mediador está pronto…' :
+        why ? 'Há oferta no Mercado, mas o mediador não está pronto agora: '+why :
         'PIX indisponível. Aguardando ofertas no Mercado.';
       for (const el of notice.closest('section').querySelectorAll('button')) {
         if (!el.form?.hasAttribute('aria-busy')) el.disabled=!max;
@@ -697,7 +701,11 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       ${mine?btn('marketCancel|'+o.id,'Cancelar','market-outline'):btn(o.side==='Venda'?'receivePage|PIX':'selectMethod|PIX',o.side==='Venda'?'Receber PIX':'Pagar PIX','market-outline')}</div>`;
     const limit=engine?'<p>Seu limite atual por negociação é '+brl(pixLimit(engine.state,engine.me,engine.stats.get(engine.me)))+
       '</p>':'';
-    const mine=own.length ? '<h4 class="market-subhead">Sua oferta</h4>'+own.map(o=>offer(o,true)).join('')+
+    // Senha de transações perdida ao recarregar: sem ela o app não media sozinho e a oferta não aparece como pronta.
+    const arm=own.length && engine?.account.protected && !engine.mediationSecret() ?
+      '<p class="error">Sua oferta está publicada, mas a mediação automática está pausada. Confirme a senha de transações para voltar a atender.</p>'+
+      btn('armMediation','Confirmar senha e voltar a mediar') : '';
+    const mine=own.length ? '<h4 class="market-subhead">Sua oferta</h4>'+arm+own.map(o=>offer(o,true)).join('')+
       '<h4 class="market-subhead">Ofertas de '+side.toLowerCase()+' da rede</h4>' : '';
     return limit+mine+(other.length ? other.map(o=>offer(o,false)).join(''):'<p>Sem ofertas disponíveis.</p>')+
       pagination(page,all.length,offerSize,'offerGo');
@@ -738,6 +746,16 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     actions:{
       cancelApi:()=>{engine.cancelApi();show(current);},
       enableNfc:()=>nfc(false),writeNfc:()=>nfc(true),
+      armMediation:async()=>{
+        if (!engine) return;
+        const box=processing();
+        const second=await box.secret('Autorizar mediação automática',
+          'Informe sua senha de transações. Enquanto esta aba estiver aberta e houver oferta sua, as negociações serão atendidas sem aprovação manual.','Confirmar');
+        if (second===null) return;
+        box.text('Conferindo…');
+        try { await engine.armMediation(second,Date.now()+15*60000+7200000); box.finish(true,'Mediação automática ativa.',()=>update()); }
+        catch (err) { box.finish(false,err.message||'Senha não confirmada.',()=>update()); }
+      },
       prepareOrder:prepare,autoTransfer,showOrder:id=>show(engine?.order(id) || engine?.escrow?.trade(id)),
       escrowAct:async action=>{
         const o=current, n=Number(action), second=$('escrowSecond')?.value;
