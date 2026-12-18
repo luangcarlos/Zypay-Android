@@ -13,7 +13,14 @@ import { receiptPdf } from './pdf.js';
 
 const $ = id=>document.getElementById(id);
 const esc = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-const row = (label,value) => `<div class="review-line"><span>${label}</span><b style="overflow-wrap:anywhere;text-align:right;max-width:70%">${esc(value)}</b></div>`;
+// Cartão do recebedor no Conferir PIX: nome em destaque, chave e valor (quando o código tem valor).
+const payeeCard = pix => `<div class="payee-card"><span class="payee-icon" aria-hidden="true">${esc((pix.name||'?').trim().charAt(0).toUpperCase())}</span>
+  <div class="payee-info"><small>Recebedor</small><strong>${esc(pix.name||'Não informado')}</strong><small class="payee-key">${esc(pix.key||'')}</small></div>
+  ${pix.cents ? `<b class="payee-amount">${esc(brl(pix.cents))}</b>` : ''}</div>`;
+// Endereços e hashes: encurtados, com botão de copiar (ação copyText do app).
+const shown = v => /^0x[0-9a-fA-F]{40,}$/.test(String(v)) ?
+  `<span class="hex-value" title="${v}">${String(v).slice(0,6)}…${String(v).slice(-4)}</span><button type="button" class="copy-mini" data-action="copyText|${v}" aria-label="Copiar ${v}"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>` : esc(v);
+const row = (label,value) => `<div class="review-line"><span>${label}</span><b class="receipt-value">${shown(value)}</b></div>`;
 const btn = (action,title,style='primary') => `<button type="button" class="${style}" data-action="${action}">${title}</button>`;
 const when = time => new Date(time).toLocaleString('pt-BR');
 const price = n => 'R$ '+(n/1e6).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:6});
@@ -276,13 +283,14 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     add('Valor por unidade USDC',rate ? price(rate) : '');
     if (o.balanceBefore!==undefined) add('Saldo USDC antes',usdc(o.balanceBefore));
     if (o.balance!==undefined) add('Saldo USDC após a transferência',usdc(o.balance));
-    // Sem contrato envolvido, a linha fica em branco.
-    lines.push(['Contrato',esc0 ? String(o.contract||o.chainEscrow||escrowAddress()||'') : '']);
-    if (esc0) add('Caução do mediador',usdc(o.chain?.bond||minBond(o.gross)));
     const hashes=o.txs?.length && esc0 ? o.txs : o.hashes||[];
     hashes.forEach((h,i)=>add(hashes.length>1 ? 'Transação na Celo '+(i+1) : 'Transação na Celo',typeof h==='string' ? h : h?.hash));
     if (o.peer) add('Nó da outra parte',o.peer);
     add('Moeda e rede','USDC · Celo (42220)');
+    lines.push('# Contrato');
+    // Sem contrato envolvido, a linha fica em branco.
+    lines.push(['Contrato',esc0 ? String(o.contract||o.chainEscrow||escrowAddress()||'') : '']);
+    if (esc0) add('Caução do mediador',usdc(o.chain?.bond||minBond(o.gross)));
     return {title:kindName(o),amount:entry?.[2]||'',lines};
   }
   async function shareReceipt(id) {
@@ -335,6 +343,15 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
       max>0 ? 'Liquidez disponível no Mercado: até '+brl(max)+' por operação.' : liquidityShortage(0);
     if (f.hint.textContent!==text) f.hint.textContent=text;
     f.hint.className=over||engine&&!max ? 'error' : 'hint';
+    // Barra: quanto do máximo por operação o valor digitado usa.
+    const bar=$('liquidityBar');
+    if (bar) {
+      let cents=0; try { cents=f.input.value.trim() ? units(f.input.value,2) : 0; } catch {}
+      bar.hidden=!(max>0);
+      const fill=bar.firstElementChild;
+      if (fill) { fill.style.width=(max>0 ? Math.min(100,Math.round(cents/max*100)) : 0)+'%'; fill.className=over?'over':''; }
+      bar.setAttribute('aria-valuenow',String(max>0 ? Math.min(100,Math.round(cents/max*100)) : 0));
+    }
     const button=f.input.form?.querySelector('button.primary');
     if (button && !f.input.form.hasAttribute('aria-busy')) button.disabled=!!engine && (over || !max);
   }
@@ -530,7 +547,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     const pix = method==='PIX';
     panel(`<h2>Receber com ${method}</h2>${pix ? pixAvailability('receivePix') : ''}
       <form data-submit="submitReceiveAmount" data-method="${method}"><label for="receiveValue">Valor a receber (R$)</label>
-      <input id="receiveValue" required inputmode="decimal" maxlength="24" placeholder="0,00">${pix?'<p id="liquidityHint" role="status" class="hint"></p>':''}<button class="primary">Continuar</button></form>`,'selectTab|Receber');
+      <input id="receiveValue" required inputmode="decimal" maxlength="24" placeholder="0,00">${pix?'<p id="liquidityHint" role="status" class="hint"></p><div id="liquidityBar" class="liq-bar" role="progressbar" aria-label="Uso da liquidez do Mercado" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>':''}<button class="primary">Continuar</button></form>`,'selectTab|Receber');
   }
   function receive() {
     const pix = $('receiveValue').form.dataset.method==='PIX', value=$('receiveValue').value;
@@ -545,11 +562,11 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (method==='Zypay') return opening('Transferência Zypay',e=>e.payInvoice(value),o=>{show(o);prepare();});
     try {
       const pix = pixCode(value);
-      panel(`<h2>Conferir PIX</h2>${row('Nome no código',pix.name)}${row('Chave ou localização',pix.key)}
+      panel(`<h2>Conferir PIX</h2>${payeeCard(pix)}
         <form data-submit="pixRequest"><input type="hidden" id="pixString" value="${esc(value)}">
         <label for="pixAmount">Valor do PIX (R$)</label><input id="pixAmount" inputmode="decimal" required
           ${pix.cents?'readonly value="'+(pix.cents/100).toFixed(2).replace('.',',')+'"':''}>
-        <p id="liquidityHint" role="status" class="hint"></p>
+        <p id="liquidityHint" role="status" class="hint"></p><div id="liquidityBar" class="liq-bar" role="progressbar" aria-label="Uso da liquidez do Mercado" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
         <button class="primary">Buscar oferta</button></form>`,'codePage');
       reviewed.set($('pixString'),value);
       liquidityCheck();

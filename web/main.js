@@ -95,7 +95,7 @@ function rows(items = movements.slice(0, 4)) {
   return items
     .map(
       t =>
-        `<div class="movement"><span class="bubble ${t[3] ? 'incoming' : ''}">${ico(t[3] ? 'down' : 'up')}</span><div class="details">${t[0]}<small>${t[1]}</small>${t[6] ? `<small>Taxas: ${t[6]}</small>` : ''}${transactionStatus(t)}</div><strong class="${t[3] ? 'incoming' : ''}">${t[2].replace(" · ","<small style=\"display:block;font-weight:400\">")}${t[2].includes(" · ")?"</small>":""}</strong></div>`
+        `<div class="movement st-${statusKey(t)}"><span class="bubble ${t[3] ? 'incoming' : ''}">${ico(t[3] ? 'down' : 'up')}</span><div class="details">${t[0]}<small>${t[1]}</small>${t[6] ? `<small>Taxas: ${t[6]}</small>` : ''}${transactionStatus(t)}</div><strong class="${t[3] ? 'incoming' : ''}">${t[2].replace(" · ","<small style=\"display:block;font-weight:400\">")}${t[2].includes(" · ")?"</small>":""}</strong></div>`
     )
     .join('');
 }
@@ -877,6 +877,28 @@ function wireMovements() {
   });
 }
 const escText = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+// Endereços e hashes da Celo: encurtados na tela (0x5aE6…E93D), com botão de copiar o valor inteiro.
+const isHex = v => /^0x[0-9a-fA-F]{40,}$/.test(v);
+function receiptValue(v) {
+  if (!isHex(v)) return escText(v);
+  return `<span class="hex-value" title="${escText(v)}">${v.slice(0, 6)}…${v.slice(-4)}</span><button type="button" class="copy-mini" data-action="copyText|${v}" aria-label="Copiar ${escText(v)}">${ico('copy')}</button>`;
+}
+// Extrato em cartões: cada "# Título" abre um cartão (Resumo, Dados do PIX, Dados da rede, Contrato).
+function receiptCards(lines) {
+  const cards = [];
+  let card = { title: 'Resumo', rows: [] };
+  for (const l of lines) {
+    if (typeof l === 'string') { if (card.rows.length) cards.push(card); card = { title: l.replace(/^#\s*/, ''), rows: [] }; continue; }
+    card.rows.push(`<div class="review-line"><span>${escText(l[0])}</span><b class="receipt-value">${receiptValue(l[1])}</b></div>`);
+  }
+  if (card.rows.length) cards.push(card);
+  return cards.map(c => `<div class="receipt-card"><h4 class="market-subhead">${escText(c.title)}</h4>${c.rows.join('')}</div>`).join('');
+}
+async function copyText(value) {
+  if (!isHex(value)) return;
+  try { await navigator.clipboard.writeText(value); toastVisual('Copiado.'); }
+  catch { toastVisual('Não foi possível copiar. Selecione o texto.', false); }
+}
 // Extrato numa tela só: dados do PIX, da rede, data, identificação e contrato escrow.
 function movementDetail(i) {
   if (!access.active()) return;
@@ -886,11 +908,7 @@ function movementDetail(i) {
   const r = payments.receipt(t[5]);
   const open = !t[5].done && !t[5].failed;
   $('screen').innerHTML =
-    `<button class="link back" data-action="navigate|${back}">${ico('back')} Voltar</button><section class="panel"><div class="receipt-brand">Zypay</div><div class="visual-status"><span class="success">${ico('check')}</span><h2>${t[0]}</h2><strong style="font-size:30px">${t[2]}</strong>${transactionStatus(t)}</div>${r.lines
-      .map(l => typeof l === 'string'
-        ? `<h4 class="market-subhead">${escText(l.replace(/^#\s*/, ''))}</h4>`
-        : `<div class="review-line"><span>${escText(l[0])}</span><b style="overflow-wrap:anywhere;max-width:68%">${escText(l[1])}</b></div>`)
-      .join('')}${open || t[5].failed ? `<button class="secondary" data-action="showOrder|${t[5].id}">${open ? 'Acompanhar a negociação' : 'Ver a falha e a reputação do nó'}</button>` : ''}
+    `<button class="link back" data-action="navigate|${back}">${ico('back')} Voltar</button><section class="panel"><div class="receipt-brand">Zypay</div><div class="visual-status receipt-hero st-${statusKey(t)}"><span class="success">${ico('check')}</span><h2>${t[0]}</h2><strong class="receipt-amount">${t[2]}</strong>${transactionStatus(t)}</div>${receiptCards(r.lines)}${open || t[5].failed ? `<button class="secondary" data-action="showOrder|${t[5].id}">${open ? 'Acompanhar a negociação' : 'Ver a falha e a reputação do nó'}</button>` : ''}
       <button class="primary" data-action="shareMovement|${t[5].id}">Compartilhar comprovante (PDF)</button></section>`;
   window.scrollTo(0, 0);
 }
@@ -1117,6 +1135,8 @@ splash.append(logo);
 document.body.append(splash);
 setTimeout(() => splash.remove(), 650);
 
+const statusKeys = ['done','pending','failed','expired','cancelled','reversed','dispute','paid'];
+const statusKey = t => statusKeys.includes(t[4]) ? t[4] : 'done';
 function transactionStatus(t) {
   const states = {
     done: ['Concluído', 'check'],
@@ -1314,6 +1334,7 @@ function leaveAccount(automaticLock) {
 // Somente estas ações podem ser chamadas pelo HTML interno. A sessão é privada
 // do módulo e verificada antes de qualquer navegação ou envio de formulário.
 const actionsByName = {
+  copyText,
   linkPayment: () => {
     settingsTab = 'Integrações';
     navigate('Configurações');
