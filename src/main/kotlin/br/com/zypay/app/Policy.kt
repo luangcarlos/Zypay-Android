@@ -84,14 +84,35 @@ object Policy {
 
     fun updateUrl(url: String?): Boolean = url != null && UPDATE_URL.matches(url)
 
-    data class Release(val draft: Boolean, val name: String?, val label: String?, val url: String?)
-    data class Update(val version: Int, val url: String)
+    data class Release(val draft: Boolean, val name: String?, val label: String?, val url: String?,
+                       val digest: String? = null)
+    // sha256 vem do campo "digest" que o próprio GitHub calcula para cada arquivo do release. Sem ele,
+    // o aplicativo não instala sozinho e volta ao aviso que abre o download no navegador.
+    data class Update(val version: Int, val url: String, val sha256: String? = null)
+
+    // Download do APK para a atualização automática: até 5 redirecionamentos, só HTTPS e só os
+    // servidores do GitHub que entregam arquivos de release.
+    const val UPDATE_APK_MAX = 80L * 1024 * 1024
+    const val UPDATE_REDIRECTS = 5
+    private val UPDATE_HOSTS = setOf("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
+    private val SHA256 = Regex("""sha256:([0-9a-f]{64})""")
+
+    fun updateDigest(digest: String?): String? = digest?.let { SHA256.matchEntire(it.trim().lowercase()) }?.groupValues?.get(1)
+
+    fun updateHost(url: String?): Boolean = runCatching {
+        val u = java.net.URI(url)
+        u.scheme == "https" && u.rawUserInfo == null && (u.port == -1 || u.port == 443) && u.host in UPDATE_HOSTS
+    }.getOrDefault(false)
+
+    // Instala sozinho só fora da tela e sem sessão aberta: com a carteira aberta o processo pode estar
+    // mediando um PIX, e a instalação encerra o aplicativo. Nesse caso basta um toque em "Instalar agora".
+    fun autoInstall(background: Boolean, session: Boolean, silent: Boolean) = background && !session && silent
 
     // Escolhe o APK publicado de maior código de versão, se for mais novo que o instalado. Rascunhos,
     // arquivos com outro nome, rótulo fora do formato ou endereço fora do repositório são ignorados.
     fun pickUpdate(releases: List<Release>, installed: Long): Update? = releases
         .filter { !it.draft && it.name == "Zypay.apk" && updateUrl(it.url) }
-        .mapNotNull { r -> updateVersion(r.label)?.let { Update(it, r.url!!) } }
+        .mapNotNull { r -> updateVersion(r.label)?.let { Update(it, r.url!!, updateDigest(r.digest)) } }
         .maxByOrNull { it.version }
         ?.takeIf { it.version > installed }
 
