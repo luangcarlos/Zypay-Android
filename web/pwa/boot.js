@@ -1,4 +1,5 @@
 import {readBytes} from '../payments/response.js';
+import {published} from './published.js';
 
 // O aplicativo importa seus módulos somente depois que o primeiro cache foi validado.
 // Em uma sessão já aberta, a nova versão aguarda o fechamento das abas anteriores.
@@ -19,6 +20,9 @@ async function update() {
   const id=Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
   const script=new URL('service-worker.js?build='+id,base).href;
   if (sw.controller?.scriptURL===script) return;
+  // Endereço oficial: a versão nova só entra se também estiver publicada na main do GitHub.
+  // Quem invadir só o servidor não consegue empurrar uma versão. Sem confirmação, segue a atual.
+  if (sw.controller && !await published(id)) return;
   const registration=await sw.register(script,{type:'module',updateViaCache:'none'});
   if (sw.controller) return offer(registration);
   await new Promise(resolve=>{

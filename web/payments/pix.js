@@ -123,6 +123,14 @@ export async function bank(owner, expected) {
       return (await api('charge',{ref})).data?.some(p => p.pixQrCodeId === ref &&
         p.billingType === 'PIX' && p.status === 'RECEIVED' && exactCents(p.value) === cents);
     },
+    // PIX recebido e depois devolvido pela instituição (MED ou estorno). Só o Asaas informa
+    // no status da cobrança; na Woovi a devolução não aparece na cobrança.
+    async refunded(ref,cents) {
+      if (w) return false;
+      return !!(await api('charge',{ref})).data?.some(p => p.pixQrCodeId === ref && p.billingType === 'PIX' &&
+        exactCents(p.value) === cents &&
+        /^(REFUNDED|REFUND_REQUESTED|REFUND_IN_PROGRESS|CHARGEBACK_REQUESTED|CHARGEBACK_DISPUTE|AWAITING_CHARGEBACK_REVERSAL)$/.test(p.status));
+    },
     async pay(code,cents,correlationID,commitApproval) {
       if (w) {
         const matches=p=>p?.correlationID===correlationID && p.value===cents && p.type==='QR_CODE' &&

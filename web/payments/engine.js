@@ -2,6 +2,7 @@ import { authorizeWallet, hasSession } from '../auth/accounts.js';
 import { orderSigner } from './signer.js';
 import { exchange,centsFor,invoiceBRL,reference,referenceNow } from './prices.js';
 import { checkLimit,pixLimit } from './risk.js';
+import { weakNode } from './witnesses.js';
 import { signingContext } from '../p2p/store.js';
 import { bank } from './pix.js';
 import * as celo from './celo.js';
@@ -285,6 +286,7 @@ export class Engine {
     const cents = Number(BigInt(qty)*BigInt(price)/10000000000n);
     check(valid(cents) && cents <= 9999999999,'Valor total da oferta inválido.');
     checkLimit(this.state,this.me,this.stats.get(this.me),cents);
+    check(globalThis.ZypayP2P?.getState?.().strongWork!==false,'Aguarde a prova de identidade da rede terminar para publicar ofertas.');
     check(cents<=5000 || this.account.protected,'Cadastre a senha de transações antes de oferecer mais de R$ 50.');
     check(!this.state.offers.some(o=>!o.closed && o.side===side && o.expires>now()),
       'Cancele a oferta anterior deste tipo.');
@@ -432,7 +434,8 @@ export class Engine {
     // Ofertas com escrow só contam depois que o mediador confirmou que está pronto agora.
     const ref=referenceNow()?.price;
     if (!ref) reference().catch(()=>{});
-    const usable=this.mesh.offers().filter(o=>!blockedWallets.has(String(o.wallet).toLowerCase()) && fairOffer(o,ref))
+    const usable=this.mesh.offers().filter(o=>!blockedWallets.has(String(o.wallet).toLowerCase()) && fairOffer(o,ref) && !weakNode(o.node) &&
+      !(kind==='receivePix' && this.escrow?.deniedOffer(o)))
       .map(o=>o.escrow===1 && this.escrow ? {...o,qty:this.escrow.readyQty(o)} : o).filter(o=>o.qty>0);
     return capacity(usable,kind==='payPix'?'Compra':'Venda',this.blocked,
       o=>pixLimit(this.state,o.node,this.stats.get(o.node)));
@@ -468,6 +471,8 @@ export class Engine {
       // Sem envio de teste quando o mediador também tem esta versão (probe:0 no acordo).
       if (!globalThis.ZYPAY_FORCE_PROBE) req.direct=1;
       if (cents>pixLimit(this.state,offer.node,this.stats.get(offer.node))) continue;
+      if (weakNode(offer.node)) continue;
+      if (kind==='receivePix' && this.escrow?.deniedOffer(offer)) continue;
       // Recebimento PIX: o mediador precisa ter na Celo o USDC e a comissão antes de qualquer PIX.
       if (kind==='receivePix') {
         const gross=convert(cents,offer.price);
@@ -513,6 +518,7 @@ export class Engine {
     this.assert();
     const evidence=await this.certify(r.id,this.me,node,r.kind,r.ballot,ballot);
     if (!normal) checkLimit(this.state,node,this.stats.get(node),d.cents,evidence);
+    check(normal || !weakNode(node),'O mediador ainda não concluiu a prova de identidade. Nenhum PIX foi solicitado.');
     check(await digest(evidence)===await digest(d.certificate),'A votação divergiu. Nenhum envio foi autorizado.');
     const identity=await this.checkPeer(device,r.id,node,remote);
     const tag = await digest(d);

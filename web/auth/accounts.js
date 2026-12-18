@@ -2,6 +2,8 @@
 import { createWallet, reencryptWallet, revealKey, WalletError, withSecret,signGrant,verifyGrant,sessionKey } from './wallet.js';
 import { bindWallet } from '../payments/installation.js';
 import { elevated } from '../payments/risk.js';
+import { overDaily,recordSpend,clearSpend,dailyMessage } from './daily.js';
+export { overDaily,dailyFree,dailyMessage } from './daily.js';
 import { localRelease } from '../payments/release.js';
 import { addressOf,seal } from './wallet.js';
 import { sendToken,normalizePhone,protectRecovery,recovered,gateway } from './sms.js';
@@ -113,7 +115,9 @@ async function unlock(entry, password) {
       key:await sessionKey(entry, walletKdf(password))});
   } catch { sessions.delete(entry.id); }
 }
-export function forgetSession(id) { if (id) sessions.delete(id); else sessions.clear(); }
+export function forgetSession(id) {
+  if (id) {sessions.delete(id);clearSpend(id);} else {sessions.clear();clearSpend();}
+}
 export function hasSession(current) {
   const s=current && sessions.get(current.id);
   return !!s && s.revision===current.revision && s.address===current.address;
@@ -314,7 +318,14 @@ export function authorizeWallet(current, password, sign,second,agreement) {
       }
       // Com senha de transações cadastrada, ela é pedida em toda transferência sem a senha da conta.
       if (entry.transaction || elevated(agreement)) await secondFactor(db,entry,second);
-      return withSecret(entry, sessions.get(current.id).key, sign);
+      else if (overDaily(current.id,agreement)) {
+        // Sem senha de transações: acima do total diário, a senha da conta confirma.
+        if (!second) throw new AccountError(dailyMessage);
+        await reauthenticate(db,current,second);
+      }
+      const done=await withSecret(entry, sessions.get(current.id).key, sign);
+      recordSpend(current.id,agreement);
+      return done;
     }
     const entry = await reauthenticate(db, current, password);
     if (elevated(agreement)) await secondFactor(db,entry,second);

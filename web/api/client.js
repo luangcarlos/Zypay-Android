@@ -71,22 +71,41 @@ export async function channel(host,secret) {
   };
 }
 
-export function zypay(host,credential) {
-  const connect=channel(host,credential);
+// hosts: um endereço ou a lista dos bootstraps confiáveis do titular (Configurações → API).
+// Se um sair do ar, o mesmo pedido (mesmo id e chave de idempotência) segue pelo próximo.
+export function zypay(hosts,credential) {
+  const list=(Array.isArray(hosts)?hosts:[hosts]).slice(0,8);
+  if (!list.length) throw Error('Informe ao menos um endereço da API.');
+  const links=new Map();
+  const connect=host=>{if (!links.has(host)) links.set(host,channel(host,credential));return links.get(host);};
+  let current=0;
   async function request(action,params={},key) {
-    const c=await connect,id=crypto.randomUUID(),at=Date.now();
-    const item=await c.pack('request',id,at,{action,params,key});
-    await c.post('submit',{item});
-    while (Date.now()-at<105000) {
-      await new Promise(resolve=>setTimeout(resolve,1000));
-      const reply=await c.post('result',{id});
-      if (!reply) continue;
-      if (reply.id!==id || reply.at!==at) throw Error('Resposta divergente.');
-      const result=await c.open('response',reply);
-      if (!result.ok) throw Object.assign(Error(result.message),{status:result.status});
-      return result.data;
+    const id=crypto.randomUUID(),at=Date.now();
+    let lastError=Error('Sem resposta. Verifique o aplicativo e consulte a mesma chave de idempotência.');
+    for (let tried=0;tried<list.length && Date.now()-at<105000;tried++) {
+      const host=list[(current+tried)%list.length];
+      try {
+        const c=await connect(host);
+        await c.post('submit',{item:await c.pack('request',id,at,{action,params,key})});
+        let failures=0;
+        while (Date.now()-at<105000) {
+          await new Promise(resolve=>setTimeout(resolve,1000));
+          let reply;
+          try {reply=await c.post('result',{id});failures=0;}
+          catch(err) {if (++failures>=3) throw err;continue;}
+          if (!reply) continue;
+          if (reply.id!==id || reply.at!==at) throw Error('Resposta divergente.');
+          const result=await c.open('response',reply);
+          current=(current+tried)%list.length;
+          if (!result.ok) throw Object.assign(Error(result.message),{status:result.status,final:true});
+          return result.data;
+        }
+      } catch(err) {
+        if (err.final || err.message==='Resposta divergente.') throw err;
+        lastError=err;
+      }
     }
-    throw Error('Sem resposta. Verifique o aplicativo e consulte a mesma chave de idempotência.');
+    throw lastError;
   }
   return Object.freeze({
     request, saldo:()=>request('saldo'),cotacao:()=>request('cotacao'),

@@ -10,7 +10,10 @@
 import * as E from './escrow.js';
 import { bank, label, institutions } from './pix.js';
 import { authorizeWallet, hasSession } from '../auth/accounts.js';
-import { address, check, convert, digest, fee, pixCode, uuid, valid } from './rules.js';
+import { address, check, convert, digest, fee, peer, pixCode, uuid, valid } from './rules.js';
+import { makeAlert, readAlert, accused, alertPolicy, newClientCents } from './alerts.js';
+import { history } from './risk.js';
+import { weakNode } from './witnesses.js';
 
 const S = E.State;
 const pad = a => a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
@@ -31,6 +34,11 @@ export const isEscrowAction = a => typeof a === 'string' && a.startsWith('es');
 // Confirmação de que o mediador está pronto vale por este tempo.
 export const readyLife = 90000;
 const lockWait = 240000;
+// Comprovante PIX (identificador fim a fim) informado pelo mediador do Pagar PIX.
+export const receiptValid = end => typeof end === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(end);
+// Vigia do Pagar PIX: vizinhos guardam uma contestação pré-assinada pelo cliente e a enviam se o
+// mediador marcar pago sem apresentar o comprovante e o cliente estiver fora do ar.
+export const watchLead = 1200, clientLead = 3600, maxWatch = 64;
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(Error('O mediador não respondeu a tempo.')), ms))]);
 
 export function escrowStatus(t) {
@@ -47,6 +55,8 @@ export class EscrowDesk {
     this.authorize = deps.authorizeWallet || authorizeWallet;
     this.now = deps.now || (() => Date.now());
     engine.state.escrows ??= [];
+    engine.state.esWatch ??= [];
+    engine.state.esAlerts ??= [];
     this.running = false;
     this.ready = new Map();
     this.hasSession = deps.hasSession || hasSession;
@@ -56,17 +66,47 @@ export class EscrowDesk {
   trade(id) { return this.list.find(t => t.id === id); }
   owns(body, action) {
     if (action === 'esOpen' || action === 'esReady') return this.e.state.offers.some(o => o.id === body?.offer && o.escrow === 1 && !o.closed);
-    return !!this.trade(body?.id);
+    if (action === 'esWatch') return this.canSign() && !!this.c.escrowV2;
+    return !!this.trade(body?.id) || (action === 'esPaid' && this.e.state.esWatch.some(w => w.id === body?.id));
+  }
+  // Política dos alertas automáticos (sem nada visual): autores com prova de trabalho provisória não contam.
+  policy() {
+    if (!this.cached || this.now() - this.cached.at > 30000)
+      this.cached = { at: this.now(), value: alertPolicy(this.e.state, Date.now(), n => !weakNode(n)) };
+    return this.cached.value;
+  }
+  // Mediador que nega PIX (sugestão 5): fora do Receber PIX deste aparelho.
+  deniedOffer(o) {
+    const p = this.policy();
+    return p.deniedNodes.has(o.node) || p.deniedWallets.has(String(o.wallet).toLowerCase());
+  }
+  async acceptAlert(record) {
+    const d = await readAlert(record);
+    const list = this.e.state.esAlerts;
+    if (list.some(a => a.record.data.kind === d.kind && a.record.data.trade === d.trade)) return false;
+    check([this.c.escrow, this.c.escrowV2].includes(d.contract), 'Contrato desconhecido.');
+    const c = await this.c.call(d.contract, E.calls.trades(d.trade)).then(E.decodeTrade);
+    const wallet = accused(d.kind, c, S);
+    check(wallet, 'O alerta não confere com a Celo.');
+    if (list.length >= 512) list.shift();
+    list.push({ record, wallet, seen: Date.now() });
+    this.cached = null;
+    await this.save();
+    return true;
+  }
+  async alert(kind, t, other) {
+    const record = await makeAlert(this.e.identity, kind, t, other);
+    if (await this.acceptAlert(record).catch(() => false)) this.e.mesh.flood({ action: 'esAlert', esAlert: record });
   }
   knows(ref) { return this.list.some(t => t.id === ref && !t.done && !t.failed); }
   async save() { await this.e.save(); }
-  wallet(fn, second, cents) {
-    return this.authorize(this.e.account, null, fn, second ?? this.e.mediationSecret?.() ?? undefined, { kind: 'payPix', cents });
+  wallet(fn, second, cents, ref) {
+    return this.authorize(this.e.account, null, fn, second ?? this.e.mediationSecret?.() ?? undefined, { kind: 'payPix', cents, ref });
   }
   contract(t) { return t?.contract || this.c.escrow; }
   v2(t) { return !!t?.contract && t.contract === this.c.escrowV2; }
   async tx(t, data, second, to = this.contract(t)) {
-    const hash = await this.c.send(sign => this.wallet(sign, second, t?.cents || 0), this.address, to, data);
+    const hash = await this.c.send(sign => this.wallet(sign, second, t?.cents || 0, t?.trade), this.address, to, data);
     if (t) { (t.txs ||= []).push(hash); await this.save(); }
     await this.c.mined(hash);
     return hash;
@@ -221,16 +261,55 @@ export class EscrowDesk {
     t.funded = this.now();
     t.step = 'USDC travado. O mediador vai pagar o PIX.';
     await this.save();
-    this.e.mesh.request(t.peer, t.id, 'esFunded', { id: t.id }).catch(() => {});
+    if (this.v2(t)) await this.arm(t, second).catch(() => {});
+    this.e.mesh.request(t.peer, t.id, 'esFunded', { id: t.id, watchers: t.watchers || [] }).catch(() => {});
     return t;
+  }
+  // Cliente do Pagar PIX: deixa com até 3 vizinhos uma contestação pré-assinada (só vale enquanto
+  // o mediador não apresentar o comprovante do PIX). Ninguém além do cliente consegue liberar.
+  async arm(t, second) {
+    const online = globalThis.ZypayP2P?.getState?.()?.connected || [];
+    const nodes = online.filter(n => peer(n) && n !== t.peer && !weakNode(n)).slice(0, 6);
+    if (!nodes.length) return;
+    const sig = await this.wallet(secret => E.signAction(secret, this.c.chain, this.contract(t), t.trade, E.Action.Dispute), second, t.cents, t.trade);
+    const body = { id: t.id, trade: t.trade, contract: this.contract(t), sig, mediator: t.peer };
+    const accepted = [];
+    for (const node of nodes) {
+      if (accepted.length >= 3) break;
+      if (await withTimeout(this.e.mesh.request(node, t.id, 'esWatch', body), 8000).catch(() => false) === true) accepted.push(node);
+    }
+    t.watchers = accepted;
+    await this.save();
   }
 
   async respond(from, action, r) {
     if (action === 'esOpen') return this.open(from, r);
     if (action === 'esReady') return this.readyCheck(from, r);
+    if (action === 'esWatch') {
+      check(uuid(r.id) && /^0x[0-9a-f]{64}$/.test(r.trade) && r.contract === this.c.escrowV2 &&
+        typeof r.sig === 'string' && /^0x[0-9a-f]{130}$/i.test(r.sig) && peer(r.mediator) && r.mediator !== from);
+      const list = this.e.state.esWatch;
+      if (!list.some(w => w.id === r.id)) {
+        if (list.length >= maxWatch) list.shift();
+        list.push({ id: r.id, trade: r.trade, contract: r.contract, sig: r.sig, client: from, mediator: r.mediator, at: this.now() });
+        await this.save();
+      }
+      return true;
+    }
+    if (action === 'esPaid' && !this.trade(r.id)) {
+      const w = this.e.state.esWatch.find(x => x.id === r.id && x.mediator === from);
+      check(w, 'Negociação desconhecida.');
+      if (receiptValid(r.end)) { w.receipt = r.end; await this.save(); }
+      return true;
+    }
     const t = this.trade(r.id);
     check(t && t.peer === from, 'Negociação desconhecida.');
-    if (action === 'esFunded' || action === 'esPaid') { t.wake = true; return true; }
+    if (action === 'esFunded' || action === 'esPaid') {
+      if (action === 'esPaid' && t.role === 'client' && receiptValid(r.end)) t.receipt = r.end;
+      if (action === 'esFunded' && t.role === 'mediator' && Array.isArray(r.watchers))
+        t.watchers = r.watchers.filter(n => peer(n) && n !== from && n !== this.e.me).slice(0, 3);
+      t.wake = true; await this.save(); return true;
+    }
     // v2 (Receber PIX automático):
     // - esStatus: o cliente pergunta se o PIX caiu; durante a contestação recebe o código novo.
     // - esDispute: o mediador avisa o cliente da contestação e manda o código para concluir.
@@ -267,7 +346,7 @@ export class EscrowDesk {
     check(t?.role === 'client' && this.v2(t) && t.chain?.state === S.Disputed && !t.done, 'Não há contestação aberta.');
     try { await this.tx(t, E.calls.act(t.trade, E.Action.Cancel), second); }
     catch {
-      const sig = await this.wallet(secret => E.signAction(secret, this.c.chain, this.contract(t), t.trade, E.Action.Cancel), second, t.cents);
+      const sig = await this.wallet(secret => E.signAction(secret, this.c.chain, this.contract(t), t.trade, E.Action.Cancel), second, t.cents, t.trade);
       await this.e.mesh.request(t.peer, t.id, 'esCancel', { id: t.id, sig });
     }
     await this.step(t).catch(() => {});
@@ -282,6 +361,13 @@ export class EscrowDesk {
       valid(r.cents) && r.cents >= 2 && r.cents <= 9999999999);
     const sell = r.kind === 'receivePix';
     check(sell || r.kind === 'payPix');
+    if (sell) {
+      // Sugestão 7: cliente com PIX devolvido (MED) não recebe; cliente novo tem limite menor.
+      const p = this.policy();
+      check(!p.medNodes.has(from) && !p.medWallets.has(r.wallet.toLowerCase()), 'Nó bloqueado para novas negociações.');
+      const known = this.list.filter(x => x.role === 'mediator' && x.settled === 'buyer' && (x.peer === from || x.client === r.wallet.toLowerCase())).length;
+      check(r.cents <= newClientCents || Math.max(known, history(e.state, from).count) >= 3, 'A oferta não cobre esse valor.');
+    }
     const o = e.state.offers.find(x => x.id === r.offer && x.escrow === 1 && !x.closed && x.expires > this.now());
     check(o && o.price === r.price && o.side === (sell ? 'Venda' : 'Compra'), 'Cobrança expirada ou já usada.');
     check(r.cents <= 5000 || e.account.protected, 'Oferta sem autorização de valor elevado.');
@@ -379,6 +465,8 @@ export class EscrowDesk {
     if (this.running || !this.e.unlocked?.()) return;
     this.running = true;
     try {
+      await this.watchTick().catch(() => {});
+      await this.refundTick().catch(() => {});
       for (const t of this.list) {
         if (!t.trade || t.done || t.failed || Date.now() < (t.next || 0)) continue;
         try { if (t.pending) { await this.verifyLock(t); continue; } await this.step(t); delete t.error; t.tries = 0; }
@@ -386,6 +474,39 @@ export class EscrowDesk {
       }
       await this.save();
     } finally { this.running = false; }
+  }
+  // Vigia (sugestão 6): manda a contestação pré-assinada do cliente se o mediador marcou pago,
+  // não apresentou o comprovante e o cliente não liberou perto do prazo.
+  async watchTick() {
+    const list = this.e.state.esWatch;
+    for (const w of [...list]) {
+      if (this.now() - (w.checked || 0) < 120000) continue;
+      w.checked = this.now();
+      if (this.now() - w.at > 10 * 86400000) { list.splice(list.indexOf(w), 1); continue; }
+      const c = await this.c.call(w.contract, E.calls.trades(w.trade)).then(E.decodeTrade);
+      if (final.includes(c.state)) { list.splice(list.indexOf(w), 1); continue; }
+      if (c.state !== S.Paid || receiptValid(w.receipt) || w.sent || !this.canSign()) continue;
+      if (await this.c.time() <= c.releaseBy - watchLead) continue;
+      w.sent = this.now();
+      await this.save();
+      await this.c.send(sign => this.wallet(sign, undefined, 0, w.trade), this.address, w.contract, E.calls.act(w.trade, E.Action.Dispute, w.sig));
+    }
+  }
+  // Mediador do Receber PIX (sugestão 7): por 30 dias confere se a instituição devolveu o PIX (MED).
+  async refundTick() {
+    for (const t of this.list) {
+      if (t.role !== 'mediator' || t.kind !== 'receivePix' || t.settled !== 'buyer' || t.medAt || !t.ref ||
+          this.now() - t.done > 30 * 86400000 || this.now() - (t.medCheck || 0) < 6 * 3600000) continue;
+      t.medCheck = this.now();
+      const provider = await this.bank(this.e.account.id, t.binding);
+      if (!provider.refunded) continue;
+      for (const ref of [t.ref, ...(t.retryRefs || [])]) {
+        if (!await provider.refunded(ref, t.cents)) continue;
+        t.medAt = this.now();
+        await this.alert('med', t, t.peer);
+        break;
+      }
+    }
   }
   finish(t, c) {
     t.chain = c;
@@ -406,6 +527,11 @@ export class EscrowDesk {
     t.chain = c;
     if (final.includes(c.state)) {
       this.finish(t, c);
+      // Sugestão 5: o mediador contestou "PIX não recebido" e recuperou tudo. O cliente avisa a rede.
+      if (t.role === 'client' && t.kind === 'receivePix' && this.v2(t) && c.state === S.Refunded && c.unpaid && !t.alerted) {
+        t.alerted = this.now();
+        this.alert('denied', t, t.peer).catch(() => {});
+      }
       // Saldo da carteira depois da liquidação, para o extrato.
       t.balance = await this.balance(this.address).catch(() => undefined);
       return;
@@ -493,13 +619,26 @@ export class EscrowDesk {
     }
     if (c.state === S.Funded && t.paying) {
       if (!t.end) t.end = await provider.paid(t.payout || t.id, t.cents, t.code) || '';
-      if (t.end) { t.step = 'PIX pago. Marcando no escrow…'; await this.save(); await this.tx(t, E.calls.act(t.trade, E.Action.MarkPaid)); return; }
+      if (t.end) {
+        t.step = 'PIX pago. Marcando no escrow…'; await this.save();
+        await this.tx(t, E.calls.act(t.trade, E.Action.MarkPaid));
+        await this.sendReceipt(t);
+        return;
+      }
       t.step = 'PIX enviado. Aguardando a confirmação da instituição.'; return;
     }
     if (c.state === S.Paid && now > c.releaseBy) { t.step = 'Sem contestação em 6 h. Recebendo o USDC…'; await this.tx(t, E.calls.claim(t.trade)); return; }
+    // O comprovante vai ao cliente e aos vigias dele até a liberação (a mensagem pode se perder).
+    if ((c.state === S.Paid || c.state === S.Disputed && !c.unpaid) && t.end && this.now() - (t.receiptAt || 0) > 300000) await this.sendReceipt(t);
     if (this.v2(t) && c.state === S.Disputed && now > c.resolveBy) { t.step = 'Contestação vencida. Cada um recebe de volta o que travou…'; await this.tx(t, E.calls.expire(t.trade)); return; }
     t.step = c.state === S.Paid ? 'PIX pago. Aguardando o cliente liberar (ou 6 h sem contestação).' :
       c.state === S.Disputed ? 'O cliente contestou o pagamento. O USDC fica travado até um lado ceder.' : t.step;
+  }
+  async sendReceipt(t) {
+    t.receiptAt = this.now();
+    await this.save();
+    for (const node of [t.peer, ...(t.watchers || [])])
+      this.e.mesh.request(node, t.id, 'esPaid', { id: t.id, end: t.end }).catch(() => {});
   }
   // Cliente do Receber PIX.
   async receiveStep(t, c, now) {
@@ -535,7 +674,17 @@ export class EscrowDesk {
     if (this.v2(t) && c.state === S.Disputed && now > c.resolveBy) { t.step = 'Contestação vencida. O USDC volta à sua carteira…'; await this.tx(t, E.calls.expire(t.trade)); return; }
     if (c.state === S.Funded && now > c.payBy) { t.step = 'O mediador não pagou no prazo. Recuperando o USDC e a caução…'; await this.tx(t, E.calls.reclaim(t.trade)); return; }
     if (c.state === S.Open && this.now() > t.expires) { t.failed = this.now(); t.error = 'Prazo para travar o USDC encerrado. Nenhum valor saiu da carteira.'; return; }
-    t.step = c.state === S.Paid ? 'O mediador informou o PIX pago. Confira com quem recebeu e libere, ou conteste em até 6 h.' :
+    if (this.v2(t)) {
+      // Automático (sugestão 6): com o comprovante do PIX, libera; sem ele perto do prazo, contesta.
+      // Contestado sem comprovante, libera assim que ele chegar (o mediador não perde nada).
+      if ((c.state === S.Paid || c.state === S.Disputed && !c.unpaid) && receiptValid(t.receipt)) {
+        t.step = 'PIX pago pelo mediador. Concluindo…'; await this.tx(t, E.calls.act(t.trade, E.Action.Release)); return;
+      }
+      if (c.state === S.Paid && now > c.releaseBy - clientLead) {
+        t.step = 'Conferindo o pagamento do PIX…'; await this.tx(t, E.calls.act(t.trade, E.Action.Dispute)); return;
+      }
+    }
+    t.step = c.state === S.Paid ? 'PIX informado pelo mediador. Concluindo…' :
       c.state === S.Disputed ? 'Contestado. O USDC fica travado até um lado ceder.' :
       c.state === S.Open ? 'Caução do mediador conferida. Clique em Transferir para travar o USDC no escrow.' :
       'USDC travado. Aguardando o mediador pagar o PIX.';
