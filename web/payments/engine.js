@@ -248,9 +248,12 @@ export class Engine {
     const offer = {id:crypto.randomUUID(),side,qty,price,expires:expiry(),binding:provider.binding};
     // Com saldo para a caução (e o gás), a oferta passa a usar o escrow da rede principal.
     // Clientes antigos seguem pelo fluxo anterior na mesma oferta.
-    if (this.escrow && funds >= EscrowDesk.need(side,qty)+50000) offer.escrow=1;
+    if (this.escrow && this.escrow.canSign() && funds >= EscrowDesk.need(side,qty)+50000) offer.escrow=1;
     this.state.offers = this.state.offers.filter(o=>!o.closed && o.expires>now());
     this.state.offers.push(offer);
+    // Autoriza o escrow a puxar o valor da oferta já na publicação: cada negociação
+    // vira uma só transação. Sem a autorização, a oferta segue no fluxo anterior.
+    if (offer.escrow) await this.escrow.prepare().catch(()=>{ delete offer.escrow; });
     await this.save();
     await this.mesh.announce(offer);
   }
@@ -317,7 +320,9 @@ export class Engine {
   liquidity(kind) {
     check(['payPix','receivePix'].includes(kind));
     const blockedWallets=new Set(this.state.orders.filter(o=>this.blocked.has(o.peer) && o.remote?.wallet).map(o=>o.remote.wallet));
-    const usable=this.mesh.offers().filter(o=>!blockedWallets.has(String(o.wallet).toLowerCase()));
+    // Ofertas com escrow só contam depois que o mediador confirmou que está pronto agora.
+    const usable=this.mesh.offers().filter(o=>!blockedWallets.has(String(o.wallet).toLowerCase()))
+      .map(o=>o.escrow===1 && this.escrow ? {...o,qty:this.escrow.readyQty(o)} : o).filter(o=>o.qty>0);
     return capacity(usable,kind==='payPix'?'Compra':'Venda',this.blocked,
       o=>pixLimit(this.state,o.node,this.stats.get(o.node)));
   }
@@ -334,8 +339,10 @@ export class Engine {
     const side = kind === 'payPix' ? 'Compra' : 'Venda';
     const max = this.liquidity(kind);
     check(cents <= max, liquidityShortage(max));
-    const offers = candidates(this.mesh.offers(),side,cents,this.blocked);
+    const offers = candidates(this.mesh.offers().map(o=>o.escrow===1 && this.escrow ? {...o,qty:this.escrow.readyQty(o)} : o)
+      .filter(o=>o.qty>0),side,cents,this.blocked);
     check(offers.length,'Sem oferta que cubra o valor integral deste PIX.');
+    let reason='';
     for (const offer of offers) {
       if (this.state.orders.some(o=>this.blocked.has(o.peer) && o.remote?.wallet===offer.wallet.toLowerCase())) continue;
       const req = {kind,id:crypto.randomUUID(),wallet:this.account.address,cents,code,offer:offer.id,price:offer.price};
@@ -352,15 +359,15 @@ export class Engine {
       // Mediador com escrow: sem envio de teste; o contrato garante as duas pontas.
       if (offer.escrow===1 && this.escrow) {
         try { return await this.escrow.start(kind,offer,cents,code); }
-        catch (err) { this.assert(); if (/Saldo USDC insuficiente|Valor do PIX divergente/.test(err.message)) throw err; continue; }
+        catch (err) { this.assert(); if (/Saldo USDC insuficiente|Valor do PIX divergente/.test(err.message)) throw err; reason=err.message; continue; }
       }
       Object.assign(req,await this.presentation(req.id,offer.node,this.me));
       let result;
       try { result = await this.mesh.request(offer.node,offer.id,'open',req); }
-      catch { this.assert(); continue; }
+      catch (err) { this.assert(); reason=err.message; continue; }
       return this.accept(offer.node,req,result,offer,api);
     }
-    throw Error('Nenhum mediador confirmou a operação. Verifique o código, os saldos e a conexão.');
+    throw Error('Nenhum mediador confirmou a operação.'+(reason?' Motivo: '+reason:' Verifique o código, os saldos e a conexão.'));
   }
   async accept(node,r,{agreement,code,link,device,ballot,declaration},source,api,estimate) {
     await this.checkCommission(declaration,r.id,node);
