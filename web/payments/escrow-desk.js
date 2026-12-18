@@ -9,7 +9,7 @@
 // As negociações ficam no diário cifrado da conta (state.escrows), que entra no backup.
 import * as E from './escrow.js';
 import { bank } from './pix.js';
-import { authorizeWallet } from '../auth/accounts.js';
+import { authorizeWallet, hasSession } from '../auth/accounts.js';
 import { address, check, convert, digest, fee, pixCode, uuid, valid } from './rules.js';
 
 const S = E.State;
@@ -21,6 +21,10 @@ export const fundWindow = 20 * 60000;
 export const payMargin = 600;
 export const tradeKey = async id => E.tradeId(await digest(['Zypay2/escrow/main', id]));
 export const isEscrowAction = a => typeof a === 'string' && a.startsWith('es');
+// Confirmação de que o mediador está pronto vale por este tempo.
+export const readyLife = 90000;
+const lockWait = 240000;
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(Error('O mediador não respondeu a tempo.')), ms))]);
 
 export function escrowStatus(t) {
   if (t.done) return t.result || 'Concluído';
@@ -37,12 +41,14 @@ export class EscrowDesk {
     this.now = deps.now || (() => Date.now());
     engine.state.escrows ??= [];
     this.running = false;
+    this.ready = new Map();
+    this.hasSession = deps.hasSession || hasSession;
   }
   get list() { return this.e.state.escrows; }
   get address() { return this.e.account.address.toLowerCase(); }
   trade(id) { return this.list.find(t => t.id === id); }
   owns(body, action) {
-    if (action === 'esOpen') return this.e.state.offers.some(o => o.id === body?.offer && o.escrow === 1 && !o.closed);
+    if (action === 'esOpen' || action === 'esReady') return this.e.state.offers.some(o => o.id === body?.offer && o.escrow === 1 && !o.closed);
     return !!this.trade(body?.id);
   }
   knows(ref) { return this.list.some(t => t.id === ref && !t.done && !t.failed); }
@@ -62,8 +68,60 @@ export class EscrowDesk {
   async approve(t, need, second) {
     if (await this.allowance() < BigInt(need)) await this.tx(t, E.calls.approve(this.c.escrow, need), second, this.c.token);
   }
+  // O mediador só aceita negociações com escrow quando consegue assinar sozinho.
+  canSign() {
+    const e = this.e;
+    return !!(e.unlocked() && this.hasSession(e.account) && (!e.account.protected || e.mediationSecret?.()));
+  }
+  // Maior valor bruto (USDC) que o saldo cobre nesta oferta, com caução e gás.
+  static capacity(side, qty, funds) {
+    const spare = funds - 50000;
+    if (spare <= 0) return 0;
+    const max = side === 'Venda' ? Math.floor(spare / (1 + 0.005 + E.bondShare / 100)) : Math.floor(spare * 100 / E.bondShare);
+    return Math.max(0, Math.min(qty, max));
+  }
+  // Mediador: autoriza no contrato do USDC o valor de todas as ofertas com escrow (uma vez).
+  async prepare() {
+    const need = this.e.state.offers.filter(o => o.escrow === 1 && !o.closed && o.expires > this.now())
+      .reduce((n, o) => n + EscrowDesk.need(o.side, o.qty), 0);
+    if (need) await this.approve(null, need);
+  }
   // Valores que o mediador precisa ter para uma oferta com escrow.
   static need(side, qty) { return side === 'Venda' ? qty + fee(qty) + E.minBond(qty) : E.minBond(qty); }
+
+  // Cliente: pergunta aos mediadores das ofertas com escrow se estão prontos agora.
+  // O Continuar só libera com uma confirmação recente.
+  async probe(offers) {
+    const due = offers.filter(o => o.escrow === 1 && !(this.ready.get(o.id)?.asked > this.now() - 30000)).slice(0, 6);
+    await Promise.all(due.map(async o => {
+      const entry = { asked: this.now(), ...this.ready.get(o.id) };
+      this.ready.set(o.id, entry);
+      try {
+        const r = await withTimeout(this.e.mesh.request(o.node, o.id, 'esReady', { id: crypto.randomUUID(), offer: o.id }), 12000);
+        if (r?.ok === true && valid(r.qty)) Object.assign(entry, { at: this.now(), qty: Math.min(r.qty, o.qty), reason: '' });
+        else Object.assign(entry, { at: 0, reason: r?.reason || 'Mediador indisponível.' });
+      } catch (err) { Object.assign(entry, { at: 0, reason: err.message }); }
+    }));
+    if (due.length) this.e.changed();
+  }
+  // Oferta com escrow confirmada há pouco: devolve a quantidade que o mediador cobre.
+  readyQty(o) {
+    const r = this.ready.get(o.id);
+    return r?.at > this.now() - readyLife ? r.qty : 0;
+  }
+  probing(offers) { return offers.some(o => o.escrow === 1 && this.ready.get(o.id)?.asked > this.now() - 15000 && !this.readyQty(o)); }
+  // Mediador: responde se pode abrir agora (assinatura automática, saldo e oferta vigente).
+  async readyCheck(from, r) {
+    const e = this.e;
+    const o = e.state.offers.find(x => x.id === r.offer && x.escrow === 1 && !x.closed && x.expires > this.now());
+    if (!o || e.blocked?.has(from)) return { ok: false, reason: 'Oferta encerrada.' };
+    if (!this.canSign()) return { ok: false, reason: 'O mediador precisa abrir o app e confirmar a senha para mediar.' };
+    const funds = await this.balance(this.address);
+    const qty = EscrowDesk.capacity(o.side, o.qty, funds);
+    if (!qty) return { ok: false, reason: 'O mediador está sem saldo para a caução.' };
+    if (o.side === 'Compra') await this.bank(e.account.id, o.binding).then(p => p.funds(Number(BigInt(qty) * BigInt(o.price) / 10000000000n)));
+    return { ok: true, qty };
+  }
 
   // Cliente: abre a negociação com o mediador da oferta.
   async start(kind, offer, cents, code = '') {
@@ -79,28 +137,50 @@ export class EscrowDesk {
     const trade = await tradeKey(id);
     const mediator = String(offer.wallet).toLowerCase();
     check(r?.trade === trade && String(r.wallet).toLowerCase() === mediator, 'Resposta do mediador inválida.');
-    const c = await this.read({ trade });
+    if (kind === 'receivePix') check(pixCode(r.code).cents === cents, 'O QR do mediador não tem o valor combinado.');
     const t = { id, escrow: true, role: 'client', kind, peer: offer.node, offer: offer.id, cents, price: offer.price, gross,
-      trade, mediator, client: this.address, created: this.now(), expires: this.now() + fundWindow, chain: c };
-    if (kind === 'receivePix') {
-      E.checkLock(c, { seller: mediator, buyer: this.address, amount: gross, mediatorSells: true, state: S.Funded });
-      check(pixCode(r.code).cents === cents, 'O QR do mediador não tem o valor combinado.');
-      t.code = r.code;
-      t.expires = c.payBy * 1000;
-      t.step = 'USDC travado no escrow. Mostre o QR a quem vai pagar. O mediador libera o USDC quando o PIX cair.';
-    } else {
-      const f = fee(gross);
-      E.checkLock(c, { seller: this.address, buyer: mediator, amount: gross - f, mediatorSells: false, state: S.Open });
-      check(c.fee === f, 'Comissão do escrow divergente.');
-      t.code = code;
-      t.sender = true;
-      t.step = 'Caução do mediador conferida. Clique em Transferir para travar o USDC no escrow.';
-    }
+      trade, mediator, client: this.address, created: this.now(), expires: this.now() + lockWait + fundWindow,
+      pending: kind === 'receivePix' ? r.code : true, code: kind === 'payPix' ? code : undefined, sender: kind === 'payPix' || undefined,
+      step: kind === 'receivePix' ? 'Aguardando o mediador travar o USDC no escrow…' : 'Aguardando o mediador travar a caução no escrow…' };
     this.list.unshift(t);
     await this.save();
+    // O QR só aparece depois do USDC travado; o Transferir, depois da caução.
+    for (let i = 0; i < 30 && t.pending && !t.failed; i++) {
+      await new Promise(res => setTimeout(res, i ? 3000 : 1500));
+      await this.verifyLock(t).catch(err => { t.error = err.message; });
+    }
+    if (t.failed) throw Error(t.error);
     return t;
   }
-  canFund(t) { return t?.role === 'client' && t.kind === 'payPix' && !t.funded && !t.done && !t.failed && this.now() < t.expires - 120000; }
+  // Cliente: confere no contrato os termos combinados antes de liberar o QR ou o Transferir.
+  async verifyLock(t) {
+    if (!t.pending || t.done || t.failed) return;
+    const c = await this.read(t);
+    t.chain = c;
+    if (c.state === S.None) {
+      if (this.now() > t.created + lockWait) { t.failed = this.now(); t.error = 'O mediador não travou no escrow a tempo. Nenhum valor saiu da sua carteira.'; await this.save(); }
+      return;
+    }
+    try {
+      if (t.kind === 'receivePix') {
+        E.checkLock(c, { seller: t.mediator, buyer: this.address, amount: t.gross, mediatorSells: true, state: S.Funded });
+        Object.assign(t, { code: t.pending, expires: c.payBy * 1000,
+          step: 'USDC travado no escrow. Mostre o QR a quem vai pagar. O mediador libera o USDC quando o PIX cair.' });
+      } else {
+        const f = fee(t.gross);
+        E.checkLock(c, { seller: this.address, buyer: t.mediator, amount: t.gross - f, mediatorSells: false, state: S.Open });
+        check(c.fee === f, 'Comissão do escrow divergente.');
+        Object.assign(t, { expires: this.now() + fundWindow, step: 'Caução do mediador conferida. Clique em Transferir para travar o USDC no escrow.' });
+      }
+      delete t.pending;
+    } catch (err) {
+      // Termos diferentes do combinado: nada é mostrado nem enviado.
+      if (c.state !== S.None) { t.failed = this.now(); t.error = err.message + ' Nenhum valor saiu da sua carteira.'; }
+    }
+    await this.save();
+    this.e.changed();
+  }
+  canFund(t) { return t?.role === 'client' && t.kind === 'payPix' && !t.pending && !t.funded && !t.done && !t.failed && this.now() < t.expires - 120000; }
   // Cliente do Pagar PIX: trava o USDC (um clique em Transferir).
   async fund(t, second) {
     check(this.canFund(t), 'Esta negociação não aceita mais o depósito.');
@@ -118,6 +198,7 @@ export class EscrowDesk {
 
   async respond(from, action, r) {
     if (action === 'esOpen') return this.open(from, r);
+    if (action === 'esReady') return this.readyCheck(from, r);
     const t = this.trade(r.id);
     check(t && t.peer === from, 'Negociação desconhecida.');
     if (action === 'esFunded' || action === 'esPaid') { t.wake = true; return true; }
@@ -157,29 +238,47 @@ export class EscrowDesk {
     this.list.unshift(t);
     await this.save();
     e.mesh.announce(o, o.closed).catch(() => {});
+    check(this.canSign(), 'O mediador precisa abrir o app e confirmar a senha para mediar.');
+    let reply;
+    try {
+      if (sell) {
+        const charge = await provider.create(r.cents, r.id);
+        check(pixCode(charge.code).cents === r.cents, 'A cobrança PIX não tem o valor combinado.');
+        Object.assign(t, { ref: charge.ref, code: charge.code });
+        reply = { trade: id, wallet: this.address, code: charge.code };
+      } else reply = { trade: id, wallet: this.address };
+      await this.save();
+    } catch (err) {
+      Object.assign(t, { error: err.message, failed: this.now() }); o.qty += gross; o.closed = false;
+      await this.save();
+      throw err;
+    }
+    // A resposta sai na hora; a trava no contrato segue em seguida (o cliente confere na Celo).
+    this.locking = (this.locking || Promise.resolve()).then(() => this.lock(t, o, { gross, f, bond, id })).catch(() => {});
+    return reply;
+  }
+  async lock(t, o, { gross, f, bond, id }) {
+    const sell = t.kind === 'receivePix';
     try {
       if (sell) {
         // Quem recebe sem USDC ganha um adiantamento para o gás do "PIX pago" e do resgate.
         const advance = await this.balance(t.client).then(b => b < E.gasAdvance ? E.gasAdvance : 0, () => 0);
         await this.approve(t, gross + f + bond);
         await this.tx(t, E.calls.open({ id, seller: this.address, buyer: t.client, amount: gross, fee: f, bond, advance }));
-        const charge = await provider.create(r.cents, r.id);
-        check(pixCode(charge.code).cents === r.cents, 'A cobrança PIX não tem o valor combinado.');
-        Object.assign(t, { ref: charge.ref, code: charge.code, step: 'USDC travado. Aguardando o PIX na instituição.' });
-        await this.save();
-        return { trade: id, wallet: this.address, code: charge.code };
+        t.step = 'USDC travado. Aguardando o PIX na instituição.';
+      } else {
+        await this.approve(t, bond);
+        await this.tx(t, E.calls.open({ id, seller: t.client, buyer: this.address, amount: gross - f, fee: f, bond }));
+        t.step = 'Caução travada. Aguardando o cliente travar o USDC.';
       }
-      await this.approve(t, bond);
-      await this.tx(t, E.calls.open({ id, seller: t.client, buyer: this.address, amount: gross - f, fee: f, bond }));
-      t.step = 'Caução travada. Aguardando o cliente travar o USDC.';
-      await this.save();
-      return { trade: id, wallet: this.address };
     } catch (err) {
       t.error = err.message;
-      if (!t.txs?.length) { t.failed = this.now(); o.qty += gross; o.closed = false; }
-      await this.save();
-      throw err;
+      if (!t.txs?.some(Boolean) || !(await this.read(t).then(c => c.state !== S.None, () => true))) {
+        t.failed = this.now(); o.qty += gross; o.closed = false;
+      }
     }
+    await this.save();
+    this.e.changed();
   }
 
   // Ações manuais (botões).
@@ -198,7 +297,7 @@ export class EscrowDesk {
     try {
       for (const t of this.list) {
         if (!t.trade || t.done || t.failed || Date.now() < (t.next || 0)) continue;
-        try { await this.step(t); delete t.error; t.tries = 0; }
+        try { if (t.pending) { await this.verifyLock(t); continue; } await this.step(t); delete t.error; t.tries = 0; }
         catch (err) { t.error = err.message; t.tries = (t.tries || 0) + 1; t.next = Date.now() + Math.min(30000 * 2 ** (t.tries - 1), 600000); }
       }
       await this.save();

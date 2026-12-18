@@ -172,11 +172,18 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     try { cents=units(f.input.value,2); } catch { return false; }
     return cents>liquidity(f.kind);
   }
+  // Ofertas com escrow: pergunta aos mediadores se estão prontos antes de liberar o Continuar.
+  function escrowOffers(kind) {
+    if (!engine?.escrow) return [];
+    return engine.mesh.offers().filter(o=>o.escrow===1 && o.side===sideFor(kind));
+  }
   function liquidityCheck() {
     const f=liquidityInput();
     if (!f?.hint) return;
+    const pool=escrowOffers(f.kind);
+    if (pool.length) engine.escrow.probe(pool).catch(()=>{});
     const max=engine ? liquidity(f.kind) : 0, over=liquidityOver();
-    const text=!engine ? '' : over ? liquidityShortage(max) :
+    const text=!engine ? '' : !max && engine.escrow?.probing(pool) ? 'Confirmando que o mediador está pronto…' : over ? liquidityShortage(max) :
       max>0 ? 'Liquidez disponível no Mercado: até '+brl(max)+' por operação.' : liquidityShortage(0);
     if (f.hint.textContent!==text) f.hint.textContent=text;
     f.hint.className=over||engine&&!max ? 'error' : 'hint';
@@ -237,8 +244,11 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     }
     const notice=$('pixAvailability');
     if (notice) {
+      const pool=escrowOffers(notice.dataset.kind);
+      if (pool.length) engine.escrow.probe(pool).catch(()=>{});
       const max=liquidity(notice.dataset.kind);
       notice.textContent=max ? 'Há ofertas no Mercado. O valor de cada operação é limitado à liquidez disponível.' :
+        engine?.escrow?.probing(pool) ? 'Confirmando que o mediador está pronto…' :
         'PIX indisponível. Aguardando ofertas no Mercado.';
       for (const el of notice.closest('section').querySelectorAll('button')) {
         if (!el.form?.hasAttribute('aria-busy')) el.disabled=!max;
@@ -515,14 +525,14 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     for (const h of o.txs||[]) html+=row('Transação na Celo',h);
     if (o.done) html+=row('Conclusão',when(o.done));
     const open=!o.done && !o.failed;
-    if (open && client && o.kind==='receivePix' && st===State.Funded) {
+    if (open && client && o.kind==='receivePix' && st===State.Funded && !o.pending && o.code) {
       html+='<p>O USDC já está travado no contrato. O mediador libera assim que o PIX cair na instituição dele. Se ele não liberar, marque o PIX como pago: sem liberação em 6 h, você resgata o USDC e a caução.</p>'+
         codeBox(o.code,'PIX Copia e Cola');
     }
     if (open && client && o.kind==='payPix' && st<=State.Open) html+='<p>A caução do mediador está travada no contrato. Ao transferir, o seu USDC fica no escrow até o PIX ser pago. Sem PIX pago em 30 min, ele volta com a caução.</p>';
     if (open && client && o.kind==='payPix' && st===State.Paid) html+='<p>O mediador informou o PIX pago. Confira com quem recebeu. Sem contestação em 6 h, o USDC vai ao mediador.</p>';
     const acts=[];
-    if (open && client && o.kind==='receivePix' && st===State.Funded) acts.push(['escrowAct|'+Action.MarkPaid,'Já pagaram: marcar PIX como pago','secondary']);
+    if (open && client && o.kind==='receivePix' && st===State.Funded && !o.pending) acts.push(['escrowAct|'+Action.MarkPaid,'Já pagaram: marcar PIX como pago','secondary']);
     if (open && client && o.kind==='receivePix' && st===State.Disputed) acts.push(['escrowAct|'+Action.Cancel,'Desistir e devolver o USDC ao mediador','link']);
     if (open && client && o.kind==='payPix' && [State.Paid,State.Disputed].includes(st)) acts.push(['escrowAct|'+Action.Release,'PIX recebido: liberar o USDC']);
     if (open && client && o.kind==='payPix' && st===State.Paid) acts.push(['escrowAct|'+Action.Dispute,'Contestar: o PIX não chegou','secondary']);
