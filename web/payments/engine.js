@@ -11,6 +11,7 @@ import { migrateReports, reputation } from './reputation.js';
 import { collect, certify, checkCertificate } from './vote.js';
 import { present, verifyInstallation } from './installation.js';
 import { liquid, owed, pendingCost, shortage, counterpart } from './liquidity.js';
+import { Testnet } from './testnet.js';
 import { address, check, candidates, convert, digest, fee, valid, uuid, pixCode, parseInvoice, invoiceCode,commissionAddress, capacity, liquidityShortage } from './rules.js';
 
 const life = 900000;
@@ -76,8 +77,10 @@ export function startEngine(account,active,notify,unlocked) {
       check(identity?.id && identity.id === window.ZypayP2P.getState().id,'Identidade P2P indisponível.');
       e = new Engine(account,identity,db,validSession,notify);
       e.unlocked=unlocked;
+      // Escrow de teste (Celo Sepolia): independente do motor da rede principal.
+      e.testnet=new Testnet(e);
       e.changed();
-      handle = setInterval(()=>e.tick(),10000);
+      handle = setInterval(()=>{e.tick();e.testnet.tick().catch(()=>{});},10000);
       e.tick();
       await new Promise(resolve=>ctl.signal.addEventListener('abort',resolve,{once:true}));
     } finally {
@@ -481,6 +484,7 @@ export class Engine {
     return {agreement,code,link:o.link,device,ballot,declaration};
   }
   async respond(from,action,r) {
+    if (action.startsWith('tn')) return this.testnet.respond(from,action,r);
     if (action==='open') return this.open(from,r);
     const o = this.order(r.id);
     check(o?.peer===from && !o.archived && o.tag===r.tag && o.agreement && !this.stats.get(from)?.conflict);

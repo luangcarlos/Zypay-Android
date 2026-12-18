@@ -214,7 +214,8 @@ export class Mesh {
     if (p.action === 'invite') {
       if (e.blocked.has(from) && e.order(p.ref)?.peer!==from) return;
       if (uuid(p.ref) && (e.state.offers.some(o=>o.id===p.ref && !o.closed && o.expires>Date.now()) ||
-          e.state.orders.some(o=>o.id===p.ref && !o.done && (o.peer===from || !o.peer && o.expires>Date.now()))))
+          e.state.orders.some(o=>o.id===p.ref && !o.done && (o.peer===from || !o.peer && o.expires>Date.now())) ||
+          e.testnet?.knows(p.ref)))
         preferPeer(from);
       return;
     }
@@ -256,7 +257,9 @@ export class Mesh {
     if (p.action==='open' && !e.unlocked()) return;
     // As contas em abas distintas compartilham a identidade de transporte.
     // Somente a dona da cobrança ou da oferta responde ao pedido.
-    if (p.action==='open' && p.body.kind!=='zypay') {
+    if (typeof p.action==='string' && p.action.startsWith('tn')) {
+      if (!e.testnet?.owns(p.body)) return;
+    } else if (p.action==='open' && p.body.kind!=='zypay') {
       if (!e.state.offers.some(o=>o.id===p.body.offer)) return;
     } else if (!e.order(p.body.id)) return;
     try {
