@@ -41,9 +41,12 @@ for (const p of ['INTERNET','ACCESS_NETWORK_STATE','CAMERA','NFC','HIDE_OVERLAY_
   assert.ok(tree.includes('"android.permission.'+p+'"'),p);
 // O serviço em primeiro plano não pode ser chamado por outros aplicativos.
 assert.match(tree,/KeepAliveService"[^]*?exported\(0x[0-9a-f]+\)=false/,'KeepAliveService exportado');
+// Os receptores da atualização automática também não podem ser chamados por outros aplicativos.
+for (const r of ['InstallReceiver','UpdatedReceiver'])
+  assert.match(tree,new RegExp(r+'"[^]*?exported\\(0x[0-9a-f]+\\)=false'),r+' exportado');
 const permissions=[...tree.matchAll(/"android\.permission\.([A-Z_]+)"/g)].map(m=>m[1]);
 assert.ok(permissions.every(p=>['INTERNET','ACCESS_NETWORK_STATE','CAMERA','NFC','HIDE_OVERLAY_WINDOWS','USE_BIOMETRIC','FOREGROUND_SERVICE',
-  'FOREGROUND_SERVICE_SPECIAL_USE','POST_NOTIFICATIONS','WAKE_LOCK'].includes(p)),
+  'FOREGROUND_SERVICE_SPECIAL_USE','POST_NOTIFICATIONS','WAKE_LOCK','REQUEST_INSTALL_PACKAGES'].includes(p)),
   'Permissão inesperada: '+permissions);
 const tmp=mkdtempSync(join(tmpdir(),'zy-check-apk-'));
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
