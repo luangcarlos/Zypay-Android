@@ -41,6 +41,22 @@ export const receiptValid = end => typeof end === 'string' && /^[A-Za-z0-9_-]{8,
 export const watchLead = 1200, clientLead = 3600, maxWatch = 64;
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(Error('O mediador não respondeu a tempo.')), ms))]);
 
+// Aprovação manual na instituição (pedido do Luan, 18/12). O Asaas marca alguns PIX como
+// evento crítico (AWAITING_CRITICAL_ACTION_AUTHORIZATION) e a API pública não aprova: só o
+// Token SMS/APP no painel ou no app do Asaas. Na Woovi a aprovação já é feita pela API
+// (payment/approve); se o pagamento seguir CREATED depois disso, a conta exige aprovação
+// no painel. Nos dois casos o mediador é avisado (Notificações e notificação do celular).
+export const approvalGrace = 2 * 60000;
+export function manualApproval(t, info, now) {
+  if (info.awaiting === 'asaas') return true;
+  return info.awaiting === 'woovi' && !!t.approving && now - (t.approvedAt || t.paying || 0) > approvalGrace;
+}
+export function authorizeStep(kind, payBy) {
+  const where = kind === 'asaas' ? 'no app ou painel do Asaas (Token SMS ou APP)' : 'no painel da Woovi';
+  return `A instituição pede aprovação manual deste PIX. Aprove ${where} até ` +
+    new Date(payBy * 1000).toLocaleString('pt-BR') + '. Depois desse prazo, cancele o PIX lá: o USDC volta ao cliente.';
+}
+
 export function escrowStatus(t) {
   if (t.done) return t.result || 'Concluído';
   if (t.failed) return t.error || 'Negociação encerrada.';
@@ -596,6 +612,7 @@ export class EscrowDesk {
           t.approving = true; await this.save();
         });
         delete t.refusedSince;
+        t.approvedAt = this.now();
         await this.save();
       } catch (err) {
         // Nenhum PIX saiu (a aprovação não começou). Código vencido (comum em maquininhas),
@@ -618,7 +635,14 @@ export class EscrowDesk {
       }
     }
     if (c.state === S.Funded && t.paying) {
-      if (!t.end) t.end = await provider.paid(t.payout || t.id, t.cents, t.code) || '';
+      const info = {};
+      if (!t.end) t.end = await provider.paid(t.payout || t.id, t.cents, t.code, info) || '';
+      if (!t.end && manualApproval(t, info, this.now())) {
+        if (!t.authorize) { t.authorize = this.now(); await this.save(); }
+        t.step = authorizeStep(info.awaiting, c.payBy);
+        return;
+      }
+      if (t.authorize) { delete t.authorize; await this.save(); }
       if (t.end) {
         t.step = 'PIX pago. Marcando no escrow…'; await this.save();
         await this.tx(t, E.calls.act(t.trade, E.Action.MarkPaid));
