@@ -25,9 +25,9 @@ const fakeNative=`(() => {
       const m=JSON.parse(data);seen.push(m.action==='session'?'session:'+m.data:m.action);
       if(!/^[0-9a-f-]{36}$/.test(m.id))return;
       const reply=(ok,value=true)=>port2.postMessage(JSON.stringify({id:m.id,ok,value}));
-      if(state.locked&&!['capabilities','cancelNfc','chunk','finish','cancel','seal','open','session','notify'].includes(m.action))return reply(false,'locked');
+      if(state.locked&&!['capabilities','chunk','finish','cancel','seal','open','session','notify'].includes(m.action))return reply(false,'locked');
       switch(m.action){
-        case 'capabilities':return reply(true,{nfc:!!state.nfc,keystore:!!state.keystore});
+        case 'capabilities':return reply(true,{keystore:!!state.keystore});
         case 'seal':{if(state.auth===false)return reply(false,'auth');const {value,aad}=JSON.parse(m.data);
           const blob=btoa(String.fromCharCode(1,...new Uint8Array(12),...new Uint8Array(16)))+'.'+store.size;store.set(blob,[value,aad]);
           return reply(true,btoa(String.fromCharCode(1,...new Uint8Array(12),...new Uint8Array(16),store.size)));}
@@ -66,15 +66,16 @@ async function scenario(name,state,check) {
   await page.close();
 }
 
-await scenario('capacidades sem NFC nem Keystore',{},async page=>{
+await scenario('capacidades sem Keystore',{},async page=>{
   await page.waitForTimeout(100);
   assert.equal(await page.evaluate(()=>typeof window.NDEFReader),'undefined');
   assert.equal(await page.evaluate(()=>window.ZypayAndroid.deviceKey.available()),false);
   assert.equal(await page.evaluate(()=>Object.isFrozen(window.ZypayAndroid)),true);
   assert.equal(await page.evaluate(()=>{try{window.ZypayAndroid=1}catch{}return typeof window.ZypayAndroid}),'object');
 });
-await scenario('capacidades com NFC e Keystore',{nfc:true,keystore:true},async page=>{
-  await page.waitForFunction(()=>typeof window.NDEFReader==='function');
+await scenario('capacidades com Keystore e sem NFC',{nfc:true,keystore:true},async page=>{
+  await page.waitForFunction(()=>window.ZypayAndroid.deviceKey.available());
+  assert.equal(await page.evaluate(()=>typeof window.NDEFReader),'undefined');
   assert.equal(await page.evaluate(()=>window.ZypayAndroid.deviceKey.available()),true);
 });
 await scenario('envelope do Keystore: ida e volta com AAD',{keystore:true},async page=>{

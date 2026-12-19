@@ -875,7 +875,7 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     html+=row('Valor',value(d?.gross || o.gross))+row('Destino na Celo',d?.to || o.to);
     if (!o.sender && d && !o.hashes) html+=row('Crédito mínimo',value(d.minimum));
     if (o.kind==='zypay' && !o.archived && o.node && !o.peer && pending(o)) {
-      html+=codeBox(invoiceCode(o),'Código de transferência Zypay')+btn('writeNfc','Gravar em etiqueta NFC','secondary');
+      html+=codeBox(invoiceCode(o),'Código de transferência Zypay');
     }
     if (o.kind==='receivePix' && !o.archived && !o.maker && !o.hashes && !o.pixPaid && pending(o)) {
       if (d.remainder) html+=o.pixChecked ?
@@ -945,31 +945,6 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     if (q && o.api && $('apiConsent')?.checked)
       return execute(e=>e.approveApi(o,q,pass,second,share),()=>show(o));
     execute(e=>o.needsSigner?e.resume(o,pass,second):q?e.pay(o,q,pass,second,share):e.payout(o,pass,second),()=>show(o));
-  }
-  async function nfc(write) {
-    try {
-      check('NDEFReader' in window,'Web NFC indisponível neste navegador. Use QR Code ou o código manual.');
-      const reader=new NDEFReader();
-      controller?.abort();
-      controller=new AbortController();
-      const {signal}=controller;
-      $('payError').textContent='Aproxime uma etiqueta NFC compatível.';
-      if (write) {
-        check(current?.node && !current.peer && pending(current), 'Cobrança indisponível.');
-        await reader.write(invoiceCode(current),{signal,overwrite:false});
-        if (!signal.aborted) $('payError').textContent='Código gravado. Aguardando o pagador.';
-      } else {
-        reader.onreading=({message})=>{
-          if (signal.aborted) return;
-          const record=message.records.find(r=>r.recordType==='text');
-          if (!record) return error(Error('Etiqueta sem código Zypay.'));
-          controller.abort();
-          review('Zypay',new TextDecoder().decode(record.data));
-        };
-        reader.onreadingerror=()=>error(Error('Não foi possível ler a etiqueta NFC.'));
-        await reader.scan({signal});
-      }
-    } catch (err) { if (err.name!=='AbortError') error(err); }
   }
   // Paginação da lista de ofertas: 10 por página, preço crescente; as próprias ficam no topo.
   const offerSize=10, offerPage={Compra:0,Venda:0};
@@ -1115,7 +1090,6 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     forms:{authorizePayment:authorize,pixRequest,contactTransfer},
     actions:{
       cancelApi:()=>{engine.cancelApi();show(current);},
-      enableNfc:()=>nfc(false),writeNfc:()=>nfc(true),
       armMediation:async()=>{
         if (!engine) return;
         const box=processing();

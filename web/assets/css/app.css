@@ -486,7 +486,7 @@ body.signed header {
   background: var(--surface);
   border: 1px solid var(--bad);
 }
-/* --- Abas, escolhas e transferências: Abas, cartões de escolha (Pagar/Receber), NFC, QR Code e animação de entrada. --- */
+/* --- Abas, escolhas e transferências: Abas, cartões de escolha (Pagar/Receber), QR Code e animação de entrada. --- */
 .tabs {
   display: flex;
   background: var(--surface);
@@ -523,18 +523,6 @@ body.signed header {
   display: block;
   color: var(--muted);
   font-weight: 400;
-}
-.nfc-card {
-  text-align: center;
-  padding: 28px 16px;
-  background: var(--soft);
-  border-radius: 16px;
-  margin: 16px 0;
-}
-.nfc-card svg {
-  width: 64px;
-  height: 64px;
-  color: var(--primary);
 }
 .camera {
   position: relative;
@@ -631,10 +619,6 @@ body.signed header {
 .success svg {
   width: 30px;
   height: 30px;
-}
-.nfc-wait {
-  text-align: center;
-  color: var(--primary);
 }
 .toggle svg {
   width: 22px;
@@ -1550,7 +1534,7 @@ button:disabled {
 .settings-panel form .primary {
   margin: 4px 0 0;
 }
-.settings-panel textarea.api-hosts {
+.settings-panel input.api-hosts {
   display: block;
   width: 100%;
   min-height: calc(var(--control) * 2);
@@ -1566,7 +1550,7 @@ button:disabled {
   resize: vertical;
   overflow-wrap: anywhere;
 }
-.settings-panel textarea.api-hosts:focus-visible {
+.settings-panel input.api-hosts:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 3px;
 }

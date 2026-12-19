@@ -35,7 +35,7 @@ function navigation(page,ico) {
 }
 navigation(null);
 
-let port,reader,keystore=false;
+let port,keystore=false;
 const failures={
   locked:'Desbloqueie o Zypay para continuar.',
   auth:'Autenticação do aparelho não confirmada.',
@@ -58,11 +58,6 @@ window.addEventListener('message',e=>{
   port=e.ports[0];
   port.onmessage=({data})=>{
     const m=JSON.parse(data);
-    if (m.event==='nfc') {
-      if (m.text) reader?.onreading?.({message:{records:[{recordType:'text',data:new TextEncoder().encode(m.text)}]}});
-      else reader?.onreadingerror?.();
-      return;
-    }
     const task=requests.get(m.id);
     if (!task) return;
     requests.delete(m.id);
@@ -74,19 +69,6 @@ window.addEventListener('message',e=>{
   if (session) syncSession();
   request('capabilities').then(caps=>{
     keystore=caps?.keystore===true;
-    if (caps?.nfc!==true) return;
-    window.NDEFReader=class {
-      scan({signal}) {return this.start('scan','',signal);}
-      write(code,{signal}) {return this.start('write',code,signal);}
-      start(action,code,signal) {
-        signal.throwIfAborted();
-        reader=this;
-        signal.addEventListener('abort',()=>{
-          if (reader===this) {reader=null;request('cancelNfc').catch(()=>{});}
-        },{once:true});
-        return request(action,code);
-      }
-    };
   }).catch(()=>{});
 });
 async function saveBackup(blob) {

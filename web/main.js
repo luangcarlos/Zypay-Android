@@ -7,7 +7,7 @@
 //   CONTA E PAGAMENTOS .............. entrada na conta e ligação com payments/ui.js
 //   INÍCIO E MOVIMENTAÇÕES .......... saldo, últimas movimentações, Pagar/Receber
 //   NAVEGAÇÃO E MENU ................ renderPage, gaveta e sair
-//   TRANSFERÊNCIAS .................. Pagar com Zypay/PIX, NFC, QR Code e código
+//   TRANSFERÊNCIAS .................. Pagar com Zypay/PIX, QR Code, código e contato
 //   MERCADO ......................... ofertas de compra e venda
 //   CONTA ........................... nome de usuário e senha
 //   EXTRATO ......................... paginação e filtros
@@ -248,20 +248,11 @@ function transferScreen(h) {
 function backTo(action) { return backLink(action); }
 function selectMethod(m) {
   method = m;
-  if (m === 'PIX') {
-    transferOptions();
-    return;
-  }
-  transferScreen(
-    flow('selectTab|Pagar', `<h2>Pagar com ${method}</h2><p>Escolha a forma de pagamento.</p>${choice('nfc', 'Pagar por aproximação', 'Leia uma etiqueta NFC', 'nfcPage')}${choice('transfer', 'Transferir', 'QR Code ou código de transferência', 'transferOptions')}`)
-  );
-}
-function nfcPage() {
-  transferScreen(flow('backMethod', '<h2>Pagar por aproximação</h2><p>Leia uma etiqueta NFC com o código Zypay.</p><button class="primary" data-action="enableNfc">Ler etiqueta NFC</button><button class="secondary" data-action="codePage">Digitar código</button><div id="payError" role="alert" class="error"></div>'));
+  transferOptions();
 }
 function transferOptions() {
   transferScreen(
-    flow(method === 'PIX' ? 'selectTab|Pagar' : 'backMethod', `<h2>${method === 'PIX' ? 'Pagar com PIX' : 'Transferir com Zypay'}</h2>${method==="PIX" ? payments.pixAvailability("payPix") : ""}<p>Escolha como deseja informar o destinatário.</p>${choice('qr', 'Ler QR Code', 'Utilize a câmera do dispositivo', 'qrPage')}${choice(method === 'PIX' ? 'clipboard' : 'code', method === 'PIX' ? 'PIX Copia e Cola' : 'Código de transferência', method === 'PIX' ? 'Cole o código do PIX' : 'Informe o código Zypay', 'codePage')}${method === 'PIX' ? '' : choice('user', 'Transferir para um contato', 'Informe o ID do usuário ou busque um contato', 'contactPage')}`)
+    flow('selectTab|Pagar', `<h2>${method === 'PIX' ? 'Pagar com PIX' : 'Pagar com Zypay'}</h2>${method==="PIX" ? payments.pixAvailability("payPix") : ""}<p>Escolha como deseja informar o destinatário.</p>${choice('qr', 'Ler QR Code', 'Utilize a câmera do dispositivo', 'qrPage')}${choice(method === 'PIX' ? 'clipboard' : 'code', method === 'PIX' ? 'PIX Copia e Cola' : 'Código de transferência', method === 'PIX' ? 'Cole o código do PIX' : 'Informe o código Zypay', 'codePage')}${method === 'PIX' ? '' : choice('user', 'Transferir para um contato', 'Informe o ID do usuário ou busque um contato', 'contactPage')}`)
   );
 }
 function codePage() {
@@ -592,7 +583,7 @@ function settingsExtra() {
     <p id="apiSummary">Consultando configuração…</p>
     <form data-submit="saveApiHost">
       <label for="apiHost">Endereços da API (bootstraps confiáveis)</label>
-      <textarea id="apiHost" class="api-hosts" readonly rows="3"></textarea>
+      <input id="apiHost" class="api-hosts" readonly autocomplete="off" spellcheck="false">
       <p class="hint">A API funciona só nos bootstraps marcados como confiáveis em Configurações → Rede P2P.</p>
       ${field('apiLogin','Senha da conta','Confirme sua senha','password')}
       ${access.account.protected?field('apiSecond','Senha de transações','Confirme sua senha de transações','password'):''}
@@ -613,8 +604,8 @@ await api.transacao(id)</pre><a href="./API.md" target="_blank" rel="noopener no
     ${panel('Download',`<p>Baixe os arquivos para instalar no seu servidor.</p>
     <div class="api-downloads">
       <a class="secondary" href="./downloads/Zypay.zip" download>Baixar Zypay completo</a>
-      <a class="secondary" href="./downloads/Zypay-bootstrap.zip" download>Baixar somente o bootstrap</a>
-      <a class="secondary" href="./downloads/Zypay-api.zip" download>Baixar somente a API</a>
+      <a class="secondary" href="./downloads/Zypay-bootstrap.zip" download>Baixar bootstrap</a>
+      <a class="secondary" href="./downloads/Zypay-api.zip" download>Baixar API</a>
     </div>`)}
     </div>`;
 }
@@ -654,7 +645,7 @@ async function hydrateApi() {
     if (!submit.isConnected || access.account!==account) return;
     const routes=await apiRoutes(account.id);
     if (!submit.isConnected || access.account!==account) return;
-    $('apiHost').value=routes.join('\n');
+    $('apiHost').value=routes.join(', ');
     if (!routes.length) {
       $('apiSummary').textContent=noRoutes;
       $('apiRevoke').hidden=!config.configured;
@@ -1360,7 +1351,6 @@ const actionsByName = {
     selectMethod(value);
   },
   ...payments.actions,
-  nfcPage,
   transferOptions,
   qrPage,
   codePage,
@@ -1373,7 +1363,6 @@ const actionsByName = {
   settingsSelect,
   settingsCopy,
   revokeApiCredential,
-  backMethod: () => selectMethod(method),
 
   statementGo: page => statementGo(Number(page)),
   offerGo: page => payments.offerGo(Number(page)),

@@ -33,7 +33,6 @@ export const ICONS = {
   exit: '<path d="M10 4H4v16h6m4-12 4 4-4 4m-5-4h12"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
-  nfc: '<rect x="3" y="5" width="9" height="14" rx="2"/><path d="M6 16h3m7-8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>',
   qr: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M7 7h3v3H7zM14 7h3v3h-3zM7 14h3v3H7zM14 14h3v3h-3z"/>',
   code: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/>',
   // Símbolo do Pix (Manual de Uso da Marca do Banco Central, página 6) em contorno, no mesmo traço e cor dos demais ícones.

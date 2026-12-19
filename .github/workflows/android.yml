@@ -39,6 +39,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          # Guarda as dependências do Gradle entre execuções: menos downloads do Maven Central (que às vezes responde 429).
+          cache: gradle
 
       - name: SDK Android
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;$ZY_BUILD_TOOLS" > /dev/null
@@ -47,7 +49,10 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Testes unitários e APK de testes
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+        # O Maven Central às vezes responde 429 (muitas requisições): tenta de novo até 3 vezes.
+        run: |
+          for i in 1 2 3; do ./gradlew --no-daemon testDebugUnitTest assembleDebug && exit 0; sleep $((i * 60)); done
+          exit 1
 
       - name: Verificar assinatura, manifesto e arquivos internos
         run: node verify.mjs
@@ -121,6 +126,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          # Guarda as dependências do Gradle entre execuções: menos downloads do Maven Central (que às vezes responde 429).
+          cache: gradle
 
       - name: Compilar, assinar com a chave de testes e verificar
         if: env.HAS_KEY == 'true'
@@ -137,8 +144,10 @@ jobs:
           printf '%s' "$ZY_TEST_KEYSTORE_BASE64" | base64 -d > "$ZY_TEST_KEYSTORE"
           # Código de versão crescente a cada publicação: o aplicativo instalado compara com o rótulo do
           # arquivo no release para avisar que há versão nova (1000 + número da execução > version.txt).
-          ./gradlew --no-daemon -PzyVersion="$((GITHUB_RUN_NUMBER + 1000))" assembleDebug
+          ok=0
+          for i in 1 2 3; do ./gradlew --no-daemon -PzyVersion="$((GITHUB_RUN_NUMBER + 1000))" assembleDebug && { ok=1; break; }; sleep $((i * 60)); done
           rm -f "$ZY_TEST_KEYSTORE"
+          [ "$ok" = 1 ]
           node verify.mjs --test-key
 
       - name: Publicar no release da versão da rede
