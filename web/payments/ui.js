@@ -4,7 +4,7 @@
 // tela da ordem (com e sem escrow), comprovante e notificações de pagamento.
 // Componentes, estados e textos padrão: pwa/kit.js. Regras: GUIA-INTERFACE.md.
 // =============================================================================
-import { startEngine, pending, status, canStop, old, cancelable } from './engine.js';
+import { startEngine, pending, status, canStop, old, cancelable, manualClose } from './engine.js';
 import {listenApi} from '../api/service.js';
 import { brl, usdc, units, invoiceCode, pixCode, commissionAddress, check, fee, liquidityShortage, pageOf } from './rules.js';
 import { balance } from './celo.js';
@@ -925,6 +925,8 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
     }
     if (canStop(o)) html+=btn('stopAfterTest','Encerrar após o teste','secondary');
     if (cancelable(o)) html+=btn('cancelOrder','Cancelar operação','secondary');
+    if (manualClose(o)) html+='<p>A instituição ainda não confirmou este PIX pela API. Se ele já aparece como pago no extrato da instituição, conclua a ordem.</p>'+
+      btn('closePaidOrder','O PIX já foi pago: concluir','secondary');
     html+=orderLogs(o);
     // Falhas e fraudes são registradas e denunciadas automaticamente pelo motor (sem botão).
     // Sem "Consultar andamento" (pedido do Luan, 18/12): o motor avança a ordem sozinho a cada 10 s e a tela
@@ -1160,6 +1162,13 @@ export function paymentUI({access,render,back,toast,ask,movements,refresh,field,
         box.title('Cancelando…');
         try { await engine.escrow.cancel(o,second); box.finish(true,status(o),()=>show(o)); }
         catch (err) { box.finish(false,err.message,()=>show(o),'',true); }
+      },
+      closePaidOrder:async()=>{
+        const o=current;
+        const value=o?.agreement?.data?.cents ? brl(o.agreement.data.cents) : '';
+        if (!manualClose(o) || !await ask('Concluir a ordem?','Confira no extrato da instituição que o PIX de '+value+
+          ' saiu. O USDC já está na sua carteira; a ordem fecha como concluída neste aparelho.','Concluir') || current!==o) return;
+        execute(e=>e.closePaidOrder(o),()=>show(o));
       },
       cancelOrder:async()=>{
         const o=current;

@@ -171,12 +171,16 @@ export async function bank(owner, expected) {
           (!payment.qrCode || payment.qrCode===code) && (!payment.type || payment.type==='QR_CODE');
         if (same && payment.status === 'CONFIRMED' && transaction?.value === cents) return transaction.endToEndId;
         if (info && same && payment.status === 'CREATED') info.awaiting = 'woovi';
+        if (info) info.seen = 'Woovi: ' + (payment ? (same ? 'status ' + payment.status : 'pagamento diferente do combinado') : 'pagamento não encontrado');
       } else {
         const tx = await api('payment',{ref});
         const same = tx.id === ref && exactCents(tx.value,true) === cents;
         // Sem o E2E na resposta, o identificador da transação no Asaas serve de comprovante.
         if (same && tx.status === 'DONE') return tx.endToEndIdentifier || tx.endToEndId || tx.id;
         if (info && same && tx.status === 'AWAITING_CRITICAL_ACTION_AUTHORIZATION') info.awaiting = 'asaas';
+        // Diagnóstico para "Ver logs" (sem dados sensíveis): o que o Asaas respondeu.
+        if (info) info.seen = 'Asaas: ' + (tx?.id === ref ? 'status ' + tx.status + ', valor ' + tx.value + (same ? '' : ' (diferente de ' + cents / 100 + ')') +
+          (tx.status === 'DONE' && !(tx.endToEndIdentifier || tx.endToEndId) ? ', sem E2E' : '') : 'transação não encontrada');
       }
     }
   };
