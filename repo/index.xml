@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<fdroid>
+	<repo icon="icon.png" name="Zypay" pubkey="3082050b308202f3a003020102020820078e1281871e4f300d06092a864886f70d01010c05003033310b3009060355040613024252310e300c060355040a13055a79706179311430120603550403130b5a797061792054657374653020170d3236313231373137353334345a180f32303536313230393137353334345a3033310b3009060355040613024252310e300c060355040a13055a79706179311430120603550403130b5a7970617920546573746530820222300d06092a864886f70d01010105000382020f003082020a0282020100c27c61553eea5f0b0e9ca369a75df1d60f1bd1c41f9aef09c7dfc182c1b3fe2954e28fd495d8c518bf86d6e28ed6f43b00e47d29083fdae98a2a4ec19b7c881984f30f8bebe364fa1b3c56a38b6eec42f70ce7e719b659c405d66fc7f07b2b3df8c72087cafe40a3b9e25e9e128711e37d15984906956b23e8feaa9f2e10b76b56f146b693e90e04246dc021d90081f3b737f17dd9e95bb438871e6f8027daf70d94f5f938d262d457a9393a9e33a4055f718fe6291477ec8cbcb0846c95737dca20216fdcad65218673fa082915cfa47f76e88142f399849278e7ca6eac8f874ce0b706a4dbe1a1dcf94221cf830daebf8016e5b4248eaa9ab2ac79e5e6bbaf361c337c4dc35403296f1979a55278cab17a3b0a5d98b3065380f221fe2456d40f0623fa513062f45974f506025d56f5d013990d5a857213d468d0ea31c79b36194c8bed61ea11f752741a44d3b80074705315bb44edd66edd11a39edc54c137c77185f3b860dc5c3c46ce3a24749786043729d3a06d0e3aa282b2de3ee49fd8dc96502c58485375dfa89917d4554187022f033bfa785448e939fc1f901615ec9ae0246a046dae6a2a360bfe665ed2b438f0695d5ad36881beefc29d68faeafb2d379d9de13e658a7f95ad7804a026292b4380ff665c4c6d9f598c526616d2efad3ff6f1b0cccb4cbc2f9197f2ca6c88ddff2c2f71f101751be890e7cefebe750203010001a321301f301d0603551d0e04160414677975996e0523a9ca1f9035ddd6384bf7de2527300d06092a864886f70d01010c050003820201005f7c4a8647134cbec89174f24f65139de0cae3fb47950097faae819a3a4b94ad5c99a8285bee513bad3695f3c659f04204b7a73b1233219f50a3ff342a0a131e8b8d1c8663bc074df66aa6121e36ce7750c9e9324e5d94eb7657f20119851c8c1623d1ba003308f1a4c3bd7784ebce64c36817353a3485eb2174cc08e757c83f0dd358c1742d5b45e1b34c5a4d2e734c5662bebfa1164dcdf6ea5635fb880eb4d5d5bdc140777f6f4ea767ba360df169dee97d0540478d218c8044332ff0d6b8391fa85c2bd39076e001d27b846b11e8039f0c719a40dce6c3622e41d92a07ad0bf1fb4738c5418a86df7a5f66a258d18ccf5cda4eae55dcb3e4dea4e4ff525a35f891b011af9f330f6ccdc84fc45bb4012f10f4b082a02181e8cf7133daeb4d21b714d227bcfa67067560e4de7a467bda951d0847ca07831462a78c015ddb5240e88bf275e76ca965c58c51983923c600f273e7ac775119e283871182b6d882fb07865378233596909f8b6bfeeee6e8a37c9d2fa69853eed65f655aedb86c96f1701625767fc491bca0e86f407089e2701161dbb897b576e905bb6177a1344f3131710f863abf0347339334086a33e61ed8aeb4ae772b874b6667534fe3cc950abb7d177009e350524815ef425be8c42ca3e9494d365be041c7c6054c43828cc26f5a77a9bb57013dbd2c7961f8fd9fe0aee406d9eef6fcc31f21055c63fd66" timestamp="1797695534" url="https://raw.githubusercontent.com/luangcarlos/Zypay-Android/fdroid/repo" version="20002">
+		<description>Repositório oficial do Zypay para Android: carteira de autocustódia para pagar e receber em USDC na rede Celo e via PIX, com rede P2P. Publicado automaticamente a cada nova versão.</description>
+	</repo>
+	<application id="br.com.zypay.app.teste">
+		<id>br.com.zypay.app.teste</id>
+		<added>2026-12-19</added>
+		<lastupdated>2026-12-19</lastupdated>
+		<name>Zypay</name>
+		<summary>Pague e receba em USDC na Celo e via PIX, com autocustódia</summary>
+		<desc>O Zypay é uma carteira de autocustódia para pagar e receber em USDC na rede Celo
+e converter para PIX com mediadores da própria rede. As chaves ficam só no seu aparelho
+e as mensagens trafegam ponto a ponto por WebRTC, com bootstraps que qualquer pessoa
+pode hospedar.
+
+Esta é a edição de testes (br.com.zypay.app.teste), publicada automaticamente a cada
+nova versão. Faça uma cópia cifrada da carteira antes de migrar de aparelho.</desc>
+		<license>Unknown</license>
+		<categories>Money</categories>
+		<category>Money</category>
+		<web>https://zypay.com.br</web>
+		<source>https://github.com/luangcarlos/Zypay-Android</source>
+		<tracker>https://github.com/luangcarlos/Zypay-Android/issues</tracker>
+		<changelog>https://github.com/luangcarlos/Zypay-Android/releases</changelog>
+		<author>Zypay</author>
+		<marketversion></marketversion>
+		<marketvercode>1142</marketvercode>
+		<package>
+			<version>1.0.1142</version>
+			<versioncode>1142</versioncode>
+			<apkname>br.com.zypay.app.teste_1142.apk</apkname>
+			<hash type="sha256">025b416edf3e570154a1e69d35fb8c69a9d63fafdf872ad70e5bd138658f208e</hash>
+			<size>1793291</size>
+			<sdkver>26</sdkver>
+			<targetSdkVersion>35</targetSdkVersion>
+			<added>2026-12-19</added>
+			<sig>1256f142d53b70cf3fbc69f5a2ba7241</sig>
+			<permissions>ACCESS_NETWORK_STATE,CAMERA,FOREGROUND_SERVICE,FOREGROUND_SERVICE_SPECIAL_USE,HIDE_OVERLAY_WINDOWS,INTERNET,POST_NOTIFICATIONS,REQUEST_INSTALL_PACKAGES,USE_BIOMETRIC,WAKE_LOCK</permissions>
+		</package>
+	</application>
+</fdroid>

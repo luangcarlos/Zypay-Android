@@ -1,0 +1,114 @@
+{
+  "repo": {
+    "name": {
+      "en-US": "Zypay"
+    },
+    "description": {
+      "en-US": "Repositório oficial do Zypay para Android: carteira de autocustódia para pagar e receber em USDC na rede Celo e via PIX, com rede P2P. Publicado automaticamente a cada nova versão."
+    },
+    "icon": {
+      "en-US": {
+        "name": "/icons/icon.png",
+        "sha256": "e8adde7e117d0c8f8a3061fb8b0c877ecc485d78d1d97b151afc7a8712afdefe",
+        "size": 15196
+      }
+    },
+    "address": "https://raw.githubusercontent.com/luangcarlos/Zypay-Android/fdroid/repo",
+    "timestamp": 1797695534000,
+    "categories": {
+      "Money": {
+        "name": {
+          "en-US": "Money"
+        }
+      }
+    }
+  },
+  "packages": {
+    "br.com.zypay.app.teste": {
+      "metadata": {
+        "added": 1797695534000,
+        "categories": [
+          "Money"
+        ],
+        "changelog": "https://github.com/luangcarlos/Zypay-Android/releases",
+        "issueTracker": "https://github.com/luangcarlos/Zypay-Android/issues",
+        "lastUpdated": 1797695534000,
+        "sourceCode": "https://github.com/luangcarlos/Zypay-Android",
+        "webSite": "https://zypay.com.br",
+        "authorName": "Zypay",
+        "name": {
+          "en-US": "Zypay"
+        },
+        "summary": {
+          "en-US": "Pague e receba em USDC na Celo e via PIX, com autocustódia"
+        },
+        "description": {
+          "en-US": "O Zypay é uma carteira de autocustódia para pagar e receber em USDC na rede Celo\ne converter para PIX com mediadores da própria rede. As chaves ficam só no seu aparelho\ne as mensagens trafegam ponto a ponto por WebRTC, com bootstraps que qualquer pessoa\npode hospedar.\n\nEsta é a edição de testes (br.com.zypay.app.teste), publicada automaticamente a cada\nnova versão. Faça uma cópia cifrada da carteira antes de migrar de aparelho."
+        },
+        "icon": {
+          "pt-BR": {
+            "name": "/br.com.zypay.app.teste/pt-BR/icon_6K3efhF9DI-KMGH7iwyHfsxIXXjR2XsVGvx6hxKv3v4=.png",
+            "sha256": "e8adde7e117d0c8f8a3061fb8b0c877ecc485d78d1d97b151afc7a8712afdefe",
+            "size": 15196
+          }
+        },
+        "preferredSigner": "bcde253a41910b64bbacd29fbb7f02e80278a8dca5447891b18f44f7d01f7c39"
+      },
+      "versions": {
+        "025b416edf3e570154a1e69d35fb8c69a9d63fafdf872ad70e5bd138658f208e": {
+          "added": 1797695534000,
+          "file": {
+            "name": "/br.com.zypay.app.teste_1142.apk",
+            "sha256": "025b416edf3e570154a1e69d35fb8c69a9d63fafdf872ad70e5bd138658f208e",
+            "size": 1793291
+          },
+          "manifest": {
+            "versionName": "1.0.1142",
+            "versionCode": 1142,
+            "usesSdk": {
+              "minSdkVersion": 26,
+              "targetSdkVersion": 35
+            },
+            "signer": {
+              "sha256": [
+                "bcde253a41910b64bbacd29fbb7f02e80278a8dca5447891b18f44f7d01f7c39"
+              ]
+            },
+            "usesPermission": [
+              {
+                "name": "android.permission.INTERNET"
+              },
+              {
+                "name": "android.permission.ACCESS_NETWORK_STATE"
+              },
+              {
+                "name": "android.permission.CAMERA"
+              },
+              {
+                "name": "android.permission.HIDE_OVERLAY_WINDOWS"
+              },
+              {
+                "name": "android.permission.USE_BIOMETRIC"
+              },
+              {
+                "name": "android.permission.FOREGROUND_SERVICE"
+              },
+              {
+                "name": "android.permission.FOREGROUND_SERVICE_SPECIAL_USE"
+              },
+              {
+                "name": "android.permission.POST_NOTIFICATIONS"
+              },
+              {
+                "name": "android.permission.WAKE_LOCK"
+              },
+              {
+                "name": "android.permission.REQUEST_INSTALL_PACKAGES"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

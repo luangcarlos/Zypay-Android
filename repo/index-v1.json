@@ -1,0 +1,99 @@
+{
+  "repo": {
+    "timestamp": 1797695534000,
+    "version": 20002,
+    "name": "Zypay",
+    "icon": "icon.png",
+    "address": "https://raw.githubusercontent.com/luangcarlos/Zypay-Android/fdroid/repo",
+    "description": "Reposit\u00f3rio oficial do Zypay para Android: carteira de autocust\u00f3dia para pagar e receber em USDC na rede Celo e via PIX, com rede P2P. Publicado automaticamente a cada nova vers\u00e3o."
+  },
+  "requests": {
+    "install": [],
+    "uninstall": []
+  },
+  "apps": [
+    {
+      "authorName": "Zypay",
+      "categories": [
+        "Money"
+      ],
+      "changelog": "https://github.com/luangcarlos/Zypay-Android/releases",
+      "suggestedVersionCode": "1142",
+      "description": "O Zypay \u00e9 uma carteira de autocust\u00f3dia para pagar e receber em USDC na rede Celo\ne converter para PIX com mediadores da pr\u00f3pria rede. As chaves ficam s\u00f3 no seu aparelho\ne as mensagens trafegam ponto a ponto por WebRTC, com bootstraps que qualquer pessoa\npode hospedar.\n\nEsta \u00e9 a edi\u00e7\u00e3o de testes (br.com.zypay.app.teste), publicada automaticamente a cada\nnova vers\u00e3o. Fa\u00e7a uma c\u00f3pia cifrada da carteira antes de migrar de aparelho.",
+      "issueTracker": "https://github.com/luangcarlos/Zypay-Android/issues",
+      "license": "Unknown",
+      "name": "Zypay",
+      "sourceCode": "https://github.com/luangcarlos/Zypay-Android",
+      "summary": "Pague e receba em USDC na Celo e via PIX, com autocust\u00f3dia",
+      "webSite": "https://zypay.com.br",
+      "added": 1797695534000,
+      "packageName": "br.com.zypay.app.teste",
+      "lastUpdated": 1797695534000,
+      "localized": {
+        "pt-BR": {
+          "icon": "icon_6K3efhF9DI-KMGH7iwyHfsxIXXjR2XsVGvx6hxKv3v4=.png"
+        }
+      }
+    }
+  ],
+  "packages": {
+    "br.com.zypay.app.teste": [
+      {
+        "added": 1797695534000,
+        "apkName": "br.com.zypay.app.teste_1142.apk",
+        "hash": "025b416edf3e570154a1e69d35fb8c69a9d63fafdf872ad70e5bd138658f208e",
+        "hashType": "sha256",
+        "minSdkVersion": 26,
+        "packageName": "br.com.zypay.app.teste",
+        "sig": "1256f142d53b70cf3fbc69f5a2ba7241",
+        "signer": "bcde253a41910b64bbacd29fbb7f02e80278a8dca5447891b18f44f7d01f7c39",
+        "size": 1793291,
+        "targetSdkVersion": 35,
+        "uses-permission": [
+          [
+            "android.permission.INTERNET",
+            null
+          ],
+          [
+            "android.permission.ACCESS_NETWORK_STATE",
+            null
+          ],
+          [
+            "android.permission.CAMERA",
+            null
+          ],
+          [
+            "android.permission.HIDE_OVERLAY_WINDOWS",
+            null
+          ],
+          [
+            "android.permission.USE_BIOMETRIC",
+            null
+          ],
+          [
+            "android.permission.FOREGROUND_SERVICE",
+            null
+          ],
+          [
+            "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+            null
+          ],
+          [
+            "android.permission.POST_NOTIFICATIONS",
+            null
+          ],
+          [
+            "android.permission.WAKE_LOCK",
+            null
+          ],
+          [
+            "android.permission.REQUEST_INSTALL_PACKAGES",
+            null
+          ]
+        ],
+        "versionCode": 1142,
+        "versionName": "1.0.1142"
+      }
+    ]
+  }
+}
