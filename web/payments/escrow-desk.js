@@ -34,8 +34,17 @@ export const isEscrowAction = a => typeof a === 'string' && a.startsWith('es');
 // Confirmação de que o mediador está pronto vale por este tempo.
 export const readyLife = 90000;
 const lockWait = 240000;
-// Comprovante PIX (identificador fim a fim) informado pelo mediador do Pagar PIX.
-export const receiptValid = end => typeof end === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(end);
+// Comprovante PIX informado pelo mediador do Pagar PIX (C1, 19/12): só vale o identificador
+// fim a fim no formato do Banco Central, com 32 caracteres: E + ISPB (8 dígitos) + data e hora
+// UTC AAAAMMDDHHMM + 11 letras ou números, com a data dentro da negociação (since, em ms).
+// Mesmo assim um E2E falso bem formado passa: por isso o comprovante NUNCA libera o USDC sozinho.
+// Ele só evita a contestação automática; quem libera é o cliente, depois de conferir com o recebedor.
+export function receiptValid(end, since = 0, now = Date.now()) {
+  const m = typeof end === 'string' && /^E\d{8}(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})[A-Za-z0-9]{11}$/.exec(end);
+  if (!m) return false;
+  const at = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  return Number.isFinite(at) && at >= since - 15 * 60000 && at <= now + 15 * 60000;
+}
 // Vigia do Pagar PIX: vizinhos guardam uma contestação pré-assinada pelo cliente e a enviam se o
 // mediador marcar pago sem apresentar o comprovante e o cliente estiver fora do ar.
 export const watchLead = 1200, clientLead = 3600, maxWatch = 64;
@@ -452,13 +461,13 @@ export class EscrowDesk {
     if (action === 'esPaid' && !this.trade(r.id)) {
       const w = this.e.state.esWatch.find(x => x.id === r.id && x.mediator === from);
       check(w, 'Negociação desconhecida.');
-      if (receiptValid(r.end)) { w.receipt = r.end; await this.save(); }
+      if (receiptValid(r.end, w.at - 3600000, this.now())) { w.receipt = r.end; await this.save(); }
       return true;
     }
     const t = this.trade(r.id);
     check(t && t.peer === from, 'Negociação desconhecida.');
     if (action === 'esFunded' || action === 'esPaid') {
-      if (action === 'esPaid' && t.role === 'client' && receiptValid(r.end)) t.receipt = r.end;
+      if (action === 'esPaid' && t.role === 'client' && receiptValid(r.end, t.created, this.now())) t.receipt = r.end;
       if (action === 'esFunded' && t.role === 'mediator' && Array.isArray(r.watchers))
         t.watchers = r.watchers.filter(n => peer(n) && n !== from && n !== this.e.me).slice(0, 3);
       t.wake = true; await this.save(); this.poke(); return true;
@@ -665,7 +674,7 @@ export class EscrowDesk {
       if (this.now() - w.at > 10 * 86400000) { list.splice(list.indexOf(w), 1); continue; }
       const c = await this.c.call(w.contract, E.calls.trades(w.trade)).then(E.decodeTrade);
       if (final.includes(c.state)) { list.splice(list.indexOf(w), 1); continue; }
-      if (c.state !== S.Paid || receiptValid(w.receipt) || w.sent || !this.canSign()) continue;
+      if (c.state !== S.Paid || receiptValid(w.receipt, w.at - 3600000, this.now()) || w.sent || !this.canSign()) continue;
       if (await this.c.time() <= c.releaseBy - watchLead) continue;
       w.sent = this.now();
       await this.save();
@@ -846,7 +855,14 @@ export class EscrowDesk {
     }
     if (c.state === S.Paid && now > c.releaseBy) { t.step = 'Sem contestação em 6 h. Recebendo o USDC…'; await this.tx(t, E.calls.claim(t.trade)); return; }
     // O comprovante vai ao cliente e aos vigias dele até a liberação (a mensagem pode se perder).
-    if ((c.state === S.Paid || c.state === S.Disputed && !c.unpaid) && t.end && this.now() - (t.receiptAt || 0) > 300000) await this.sendReceipt(t);
+    // Sem E2E no formato do Banco Central (o Asaas às vezes demora a informar), consulta de novo.
+    if ((c.state === S.Paid || c.state === S.Disputed && !c.unpaid) && t.end && this.now() - (t.receiptAt || 0) > 300000) {
+      if (!receiptValid(t.end, t.created, this.now())) {
+        const fresh = await this.bank(this.e.account.id, t.binding).then(p => p.paid(t.payout || t.id, t.cents, t.code)).catch(() => '');
+        if (fresh) t.end = fresh;
+      }
+      await this.sendReceipt(t);
+    }
     if (this.v2(t) && c.state === S.Disputed && now > c.resolveBy) { t.step = 'Contestação vencida. Cada um recebe de volta o que travou…'; await this.tx(t, E.calls.expire(t.trade)); return; }
     t.step = c.state === S.Paid ? 'PIX pago. Aguardando o cliente liberar (ou 6 h sem contestação).' :
       c.state === S.Disputed ? 'O cliente contestou o pagamento. O USDC fica travado até um lado ceder.' : t.step;
@@ -896,18 +912,18 @@ export class EscrowDesk {
     if (c.state === S.Funded && now > c.payBy) { t.step = 'O mediador não pagou no prazo. Recuperando o USDC e a caução…'; await this.tx(t, E.calls.reclaim(t.trade)); return; }
     if (c.state === S.Open && this.now() > t.expires) { t.failed = this.now(); t.error = 'Prazo para travar o USDC encerrado. Nenhum valor saiu da carteira.'; return; }
     if (this.v2(t)) {
-      // Automático (sugestão 6): com o comprovante do PIX, libera; sem ele perto do prazo, contesta.
-      // Contestado sem comprovante, libera assim que ele chegar (o mediador não perde nada).
-      if ((c.state === S.Paid || c.state === S.Disputed && !c.unpaid) && receiptValid(t.receipt)) {
-        t.step = 'PIX pago pelo mediador. Concluindo…'; await this.tx(t, E.calls.act(t.trade, E.Action.Release));
-        this.e.mesh.request(t.peer, t.id, 'esPaid', { id: t.id }).catch(() => {});
-        return;
-      }
-      if (c.state === S.Paid && now > c.releaseBy - clientLead) {
+      // C1 (19/12): o comprovante nunca libera sozinho (um texto não prova o PIX). Sem comprovante
+      // no formato do Banco Central perto do prazo, contesta. Com ele, espera o cliente conferir com
+      // o recebedor e tocar em "PIX recebido"; sem toque, o mediador recebe no fim do prazo.
+      if (c.state === S.Paid && now > c.releaseBy - clientLead && !receiptValid(t.receipt, t.created, this.now())) {
         t.step = 'Conferindo o pagamento do PIX…'; await this.tx(t, E.calls.act(t.trade, E.Action.Dispute)); return;
       }
     }
-    t.step = c.state === S.Paid ? 'PIX informado pelo mediador. Concluindo…' :
+    if (c.state === S.Paid && receiptValid(t.receipt, t.created, this.now())) {
+      t.step = 'O mediador informou o PIX pago (comprovante ' + t.receipt + '). Confira com quem recebeu e toque em "PIX recebido: liberar o USDC".';
+      return;
+    }
+    t.step = c.state === S.Paid ? 'PIX informado pelo mediador, ainda sem comprovante.' :
       c.state === S.Disputed ? 'Contestado. O USDC fica travado até um lado ceder.' :
       c.state === S.Open ? 'Caução do mediador conferida. Clique em Transferir para travar o USDC no escrow.' :
       'USDC travado. Aguardando o mediador pagar o PIX.';
