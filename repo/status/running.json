@@ -1,0 +1,35 @@
+{
+  "/etc/issue.net": "Ubuntu 24.04.5 LTS",
+  "antiFeatures": {},
+  "apksigner": "/usr/local/lib/android/sdk/build-tools/35.0.1/apksigner",
+  "archivePolicy0": [],
+  "commandLine": [
+    "/home/runner/.local/bin/fdroid update",
+    "--pretty"
+  ],
+  "disabled": [],
+  "endTimestamp": 1797658542746,
+  "failedBuilds": {},
+  "jarsigner": "/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64/bin/jarsigner",
+  "keytool": "/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64/bin/keytool",
+  "needsUpdate": [
+    "br.com.zypay.app.teste"
+  ],
+  "noPackages": [
+    "br.com.zypay.app.teste"
+  ],
+  "noUpdateCheck": [
+    "br.com.zypay.app.teste"
+  ],
+  "stages": {
+    "delete_disabled_builds": 1797658539719,
+    "index.make repo": 1797658540099,
+    "prepare_apps repo": 1797658540066,
+    "process_apks": 1797658539719,
+    "read_added_date_from_all_apks": 1797658540065,
+    "remove_apks": 1797658540065,
+    "scan_repo_files": 1797658540064
+  },
+  "startTimestamp": 1797658539000,
+  "subcommand": "update"
+}
