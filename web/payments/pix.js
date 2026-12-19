@@ -27,12 +27,18 @@ async function forward({bootstrap,token}, pix,owner) {
   const request = await asaasRequest(bootstrap,bootstrap,token,pix,owner);
   check(request,unavailable);
   // Um POST financeiro ambíguo não deve ser repetido.
+  let detail='';
   try {
     const reply=await fetch(bootstrap,{...opts(),method:'POST',headers:{'Content-Type':'application/json'},body:request.body});
     const response=reply.ok && await readJSON(reply,65536);
     if (response?.ok && response.service==='asaas' && response.nonce===request.nonce && response.pix) return response.pix;
-  } catch {}
-  throw Error(unavailable);
+    // O motivo vai para "Ver logs": 401/403 costuma ser a chave do Asaas sem a permissão da operação
+    // (a consulta do PIX pago exige PIX_TRANSACTION:READ); 502 é recusa ou "não encontrado" no Asaas.
+    detail=' (Asaas, operação '+pix.op+': HTTP '+reply.status+
+      ([401,403].includes(reply.status) ? '. Confira se a chave de API do Asaas tem a permissão '+
+        (pix.op==='payment' ? 'de leitura das transações Pix (PIX_TRANSACTION:READ)' : 'desta operação') : '')+')';
+  } catch (err) { detail=' ('+(err?.name==='TimeoutError' ? 'tempo esgotado' : 'falha de conexão com o bootstrap')+')'; }
+  throw Error(unavailable+detail);
 }
 async function woovi(token,path,body) {
   const headers = {Authorization:token,Accept:'application/json'};
