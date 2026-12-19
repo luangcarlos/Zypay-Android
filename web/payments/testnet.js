@@ -13,6 +13,7 @@ import { signAsync } from '../auth/vendor/secp256k1/index.js';
 import { keccak_256 } from '../auth/vendor/hashes/sha3.js';
 import { hexToBytes, bytesToHex } from '../auth/vendor/hashes/utils.js';
 import { address, check, convert, digest, fee, pixCode, uuid, valid } from './rules.js';
+import { seal, unseal, isSealed } from '../pwa/vault.js';
 
 export const CHAIN = 11142220;
 export const net = { rpc: 'https://forno.celo-sepolia.celo-testnet.org', escrow: E.escrowAddress(CHAIN), token: E.testnetToken, chain: CHAIN };
@@ -85,16 +86,36 @@ export class Testnet {
   constructor(engine) {
     this.e = engine;
     this.key = 'zypay-testnet:' + engine.account.id;
-    try { this.state = JSON.parse(localStorage.getItem(this.key)) || {}; } catch { this.state = {}; }
-    this.state.offers ||= []; this.state.trades ||= [];
+    this.state = { offers: [], trades: [] };
     this.listeners = new Set();
+    // Negociações de teste têm códigos PIX (nome e chave de quem recebe): ficam cifradas (pwa/vault.js).
+    this.saving = Promise.resolve();
+    this.ready = this.load();
     this.running = false;
     // Testes injetam a instituição e a carteira simuladas.
     this.bank = engine.testnetDeps?.bank || bank;
     this.authorize = engine.testnetDeps?.authorizeWallet || authorizeWallet;
   }
   get address() { return this.e.account.address.toLowerCase(); }
-  save() { localStorage.setItem(this.key, JSON.stringify(this.state)); for (const f of this.listeners) try { f(); } catch {} }
+  async load() {
+    let saved = {};
+    try {
+      const raw = localStorage.getItem(this.key);
+      // Cópia antiga em texto aberto: lida uma vez e regravada cifrada logo abaixo.
+      if (raw) saved = JSON.parse(isSealed(raw) ? await unseal(this.key, raw) : raw) || {};
+    } catch { saved = {}; }
+    // Mantém o que já foi criado nesta aba enquanto a cópia salva era decifrada.
+    const ids = list => new Set(list.map(x => x.id));
+    const offers = ids(this.state.offers), trades = ids(this.state.trades);
+    this.state.offers = [...this.state.offers, ...(saved.offers || []).filter(o => !offers.has(o.id))];
+    this.state.trades = [...this.state.trades, ...(saved.trades || []).filter(t => !trades.has(t.id))];
+    this.save();
+  }
+  save() {
+    const text = JSON.stringify(this.state);
+    this.saving = this.saving.then(async () => { localStorage.setItem(this.key, await seal(this.key, text)); }).catch(() => {});
+    for (const f of this.listeners) try { f(); } catch {}
+  }
   trade(id) { return this.state.trades.find(t => t.id === id); }
   owns(body) { return this.state.offers.some(o => o.id === body?.offer && !o.closed) || !!this.trade(body?.id); }
   knows(ref) { return this.state.offers.some(o => o.id === ref && !o.closed) || this.state.trades.some(t => t.id === ref); }

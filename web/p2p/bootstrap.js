@@ -3,6 +3,7 @@ import { signedRequest } from './protocol.js';
 import { MIN_LINKS } from './topology.js';
 import { localRelease } from '../payments/release.js';
 import { commissionAddress } from '../payments/rules.js';
+import { inbound } from '../pwa/filter.js';
 
 export function endpoint(value) {
   if (typeof value !== 'string' || value.length > 512) return null;
@@ -139,7 +140,7 @@ export class Bootstrap {
         }
         raw += decoder.decode(value, { stream: true });
       }
-      const data = JSON.parse(raw + decoder.decode());
+      const data = inbound(JSON.parse(raw + decoder.decode()));
       if (data?.v !== 1 || data.ok !== true) throw Error('Resposta inválida');
       return data;
     } finally {

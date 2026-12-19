@@ -11,6 +11,7 @@ const digest = async key => Array.from(new Uint8Array(await crypto.subtle.digest
   b => b.toString(16).padStart(2, '0')).join('');
 
 import { proofLevel, search, WORK_BITS } from './work.js';
+import { inbound, outbound } from '../pwa/filter.js';
 
 // Custo único por identidade. O verificador faz um único SHA-256. A prova v2 tem
 // WORK_BITS bits; a v1 (12 bits) só é aceita na transição e conta como fraca.
@@ -155,7 +156,7 @@ async function seal(identity, peer, message, purpose) {
   const from = identity.id, to = peer.id, at = Date.now();
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await packetKey(identity, peer, from, to, 'encrypt', purpose);
-  const plain=bytes(message);
+  const plain=bytes(outbound(message));
   try {
     const cipher = await crypto.subtle.encrypt({
       name: 'AES-GCM', iv, additionalData: bytes([from, to, at])
@@ -176,7 +177,7 @@ async function open(identity, peer, { from, to, at, iv, data }, purpose) {
 }
 
 function decodePlain(plain) {
-  try {return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(plain));}
+  try {return inbound(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(plain)));}
   finally {new Uint8Array(plain).fill(0);}
 }
 

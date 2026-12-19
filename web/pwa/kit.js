@@ -118,8 +118,9 @@ export const orderState = o => (o.done ? 'done' : o.failed ? 'failed' : 'pending
 // 4. COMPONENTES
 // -----------------------------------------------------------------------------
 // Escapa texto para HTML. Use em todo valor que veio do usuário ou da rede.
+// O HTML final ainda passa pelo filtro de pwa/filter.js antes de entrar na tela.
 export const esc = s =>
-  String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 
 // Endereços e hashes da Celo: encurtados na tela (0x5aE6…E93D), com botão que
 // copia o valor inteiro (ação copyText, registrada em main.js).

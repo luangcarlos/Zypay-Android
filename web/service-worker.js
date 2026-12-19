@@ -8,7 +8,7 @@ const version=prefix+build;
 const manifest='p2p/release.json';
 
 const mime={php:'text/html',html:'text/html',js:'application/javascript',mjs:'application/javascript',
-  json:'application/json',webmanifest:'application/manifest+json',png:'image/png'};
+  json:'application/json',webmanifest:'application/manifest+json',png:'image/png',css:'text/css'};
 async function download(path) {
   const r=await fetch(new URL(path,root),{cache:'no-store',credentials:'omit',redirect:'error'});
   if (r.status!==200) throw Error('Recurso indisponível.');
@@ -82,13 +82,14 @@ self.addEventListener('fetch',event=>{
   const url=new URL(request.url);
   if (request.mode==='navigate') url.search='';
   const path=url.href.slice(root.length) || 'index.php';
-  if (path!==manifest && path!=='index.php' && path!=='fraudes.html' &&
+  const asset=/^assets\/(?:[\w-]+\/)*[\w.-]+\.(?:css|png)$/.test(path);
+  if (path!==manifest && path!=='index.php' && path!=='fraudes.html' && path!=='fraudes.php' && !asset &&
       !/^(?:[\w-]+\/)*[\w.-]+\.(?:m?js|webmanifest|png)$/.test(path)) return;
   // Nunca misturar um módulo de outra edição com a aplicação em execução.
   event.respondWith(caches.match(root+path,{cacheName:version}).then(async cached=>{
     if (cached) return cached;
     const index=await caches.match(root+manifest,{cacheName:version});
-    if (index && path!==manifest && !Object.hasOwn((await index.json()).files,path))
+    if (index && path!==manifest && !asset && !Object.hasOwn((await index.json()).files,path))
       return new Response('',{status:404});
     return await (await repair()).match(root+path) || new Response('',{status:404});
   }));

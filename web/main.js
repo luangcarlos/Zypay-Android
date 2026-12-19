@@ -592,8 +592,8 @@ function settingsExtra() {
     <p id="apiSummary">Consultando configuração…</p>
     <form data-submit="saveApiHost">
       <label for="apiHost">Endereços da API (bootstraps confiáveis)</label>
-      <textarea id="apiHost" readonly rows="3" style="width:100%;resize:vertical"></textarea>
-      <p class="hint">A API funciona só nos bootstraps marcados como confiáveis em Configurações → Rede P2P. Use todos no seu servidor: se um sair do ar, o próximo assume.</p>
+      <textarea id="apiHost" class="api-hosts" readonly rows="3"></textarea>
+      <p class="hint">A API funciona só nos bootstraps marcados como confiáveis em Configurações → Rede P2P.</p>
       ${field('apiLogin','Senha da conta','Confirme sua senha','password')}
       ${access.account.protected?field('apiSecond','Senha de transações','Confirme sua senha de transações','password'):''}
       <button class="primary" id="apiSubmit" disabled>Gerar credencial</button>
@@ -604,13 +604,18 @@ function settingsExtra() {
     </div>
     <button hidden class="primary api-revoke" id="apiRevoke" data-action="revokeApiCredential">Revogar credencial</button>
     ${status}`)}
-    ${panel('Como usar',`<p>Instale o Zypay no servidor ou use um bootstrap atualizado. Mantenha a conta aberta. A API consulta o saldo e o extrato, cria cobranças e solicita pagamentos. Autorize cada envio em Transferências.</p>
-    <p>Guarde a credencial apenas no seu servidor. Ao revogar, os pedidos já autorizados continuam em andamento.</p>
+    ${panel('Como usar',`<p>Instale o Zypay no servidor ou use um bootstrap atualizado. Aponte o endereço do bootstrap em Configurações → Rede P2P e marque o endereço do bootstrap como confiável, gere a credencial e guarde-a apenas no seu servidor. Ao revogar, os pedidos já autorizados continuam em andamento.</p>
     <details><summary>Exemplo com o cliente JavaScript</summary><pre>import { zypay } from './api/client.js'
 const api = zypay([url1, url2], chave)
 await api.saldo()
 await api.receber(1500, 'pedido-001')
 await api.transacao(id)</pre><a href="./API.md" target="_blank" rel="noopener noreferrer">Documentação da API</a></details>`)}
+    ${panel('Download',`<p>Baixe os arquivos para instalar no seu servidor.</p>
+    <div class="api-downloads">
+      <a class="secondary" href="./downloads/Zypay.zip" download>Baixar Zypay completo</a>
+      <a class="secondary" href="./downloads/Zypay-bootstrap.zip" download>Baixar somente o bootstrap</a>
+      <a class="secondary" href="./downloads/Zypay-api.zip" download>Baixar somente a API</a>
+    </div>`)}
     </div>`;
 }
 function settingsHydrate() {
