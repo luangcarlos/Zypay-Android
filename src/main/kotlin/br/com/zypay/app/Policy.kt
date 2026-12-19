@@ -141,11 +141,10 @@ object Policy {
     const val ALERTS_PER_MINUTE = 10
     fun alertAllowed(recent: List<Long>, now: Long) = recent.count { now - it in 0 until 60_000 } < ALERTS_PER_MINUTE
 
-    fun nfcPayload(data: String) = data.length in 10..2048 && (data.startsWith("ZYPAY1") || data.startsWith("ZYPAY2"))
 
-    // Ações que iniciam algo (arquivo, NFC, outro aplicativo) exigem a tela desbloqueada. Continuações de uma
+    // Ações que iniciam algo (arquivo, outro aplicativo) exigem a tela desbloqueada. Continuações de uma
     // gravação já autorizada, cancelamentos e o Keystore (que pede a própria autenticação) seguem permitidos.
-    private val whileLocked = setOf("capabilities", "cancelNfc", "chunk", "finish", "cancel", "seal", "open", "session", "notify")
+    private val whileLocked = setOf("capabilities", "chunk", "finish", "cancel", "seal", "open", "session", "notify")
     fun needsUnlocked(action: String) = action !in whileLocked
 
     // "on" quando há sessão aberta na PWA, "off" ao sair. Qualquer outro valor é recusado.

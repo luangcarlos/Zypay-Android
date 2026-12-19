@@ -8,12 +8,6 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.nfc.NdefMessage
-import android.nfc.NdefRecord
-import android.nfc.NfcAdapter
-import android.nfc.Tag
-import android.nfc.tech.Ndef
-import android.nfc.tech.NdefFormatable
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Base64
@@ -58,8 +52,6 @@ class MainActivity : Activity() {
     private var session=false
     private var askedNotify=false
     private val alertTimes=ArrayList<Long>()
-    private val adapter by lazy { NfcAdapter.getDefaultAdapter(this) }
-    @Volatile private var tagJob: Pair<String,String>?=null
     private var saveId: String?=null
     private var expected=0L
     private var remaining=0L
@@ -116,7 +108,6 @@ class MainActivity : Activity() {
                 channel=null
                 camera?.deny()
                 camera=null
-                stopNfc()
             }
             override fun shouldOverrideUrlLoading(view:WebView,r:WebResourceRequest):Boolean =
                 !Policy.navigationAllowed(r.url.toString(),r.isForMainFrame)
@@ -370,7 +361,6 @@ class MainActivity : Activity() {
     // Esconde a carteira e exige biometria forte ou a credencial do aparelho.
     private fun lock() {
         if(!lockState.onResume(guard.prompting,::web.isInitialized && guard.secure)) return
-        stopNfc()
         camera?.deny();camera=null
         web.visibility=View.INVISIBLE
         hideUpdate()
@@ -401,7 +391,7 @@ class MainActivity : Activity() {
             val op=msg.getString("action")
             if(locked && Policy.needsUnlocked(op)) return reply(id,false,"locked")
             when(op){
-                "capabilities" -> reply(id,true,JSONObject().put("nfc",adapter!=null).put("keystore",guard.secure))
+                "capabilities" -> reply(id,true,JSONObject().put("keystore",guard.secure))
                 "external" -> {
                     val target=requireNotNull(Policy.externalTarget(data,release))
                     startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(target)).addCategory(Intent.CATEGORY_BROWSABLE))
@@ -463,14 +453,6 @@ class MainActivity : Activity() {
                         reply(id,true)
                     } catch(_:Exception){closeSave();reply(id,false)}
                 }
-                "scan","write" -> {
-                    check(adapter?.isEnabled==true && tagJob==null)
-                    if(op=="write") check(Policy.nfcPayload(data))
-                    tagJob=id to data
-                    adapter!!.enableReaderMode(this, { tag -> receivedTag(tag) },
-                        NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or NfcAdapter.FLAG_READER_NFC_F or NfcAdapter.FLAG_READER_NFC_V,null)
-                    if(op=="scan") reply(id,true)
-                }
                 "notify" -> {
                     val args=JSONObject(data)
                     val alert=requireNotNull(Policy.alert(args.getString("title"),args.optString("text"),args.optString("tag")))
@@ -480,12 +462,10 @@ class MainActivity : Activity() {
                     alertTimes.add(now)
                     reply(id,Alerts.show(this,alert))
                 }
-                "cancelNfc" -> {stopNfc();reply(id,true)}
                 else -> reply(id,false)
             }
         } catch(_:Exception){
             if(saveId==id) saveId=null
-            if(tagJob?.first==id) stopNfc()
             reply(id,false)
         }
     }
@@ -527,39 +507,6 @@ class MainActivity : Activity() {
         KeepAliveService.start(this)
     }
     private fun closeSave(){runCatching{output?.close()};output=null;token=""}
-    private fun stopNfc() {
-        tagJob=null
-        runCatching {adapter?.disableReaderMode(this)}
-    }
-    private fun receivedTag(tag:Tag) {
-        val job=tagJob?:return
-        val (id,text)=job
-        val result=runCatching {
-            val device=Ndef.get(tag)
-            if(text.isNotEmpty()){
-                val msg=NdefMessage(arrayOf(NdefRecord.createTextRecord("pt",text)))
-                if(device!=null) device.use {
-                    it.connect()
-                    check(it.isWritable && it.maxSize>=msg.toByteArray().size &&
-                        it.ndefMessage?.records.orEmpty().all { r->r.tnf==NdefRecord.TNF_EMPTY })
-                    it.writeNdefMessage(msg)
-                } else requireNotNull(NdefFormatable.get(tag)).use {it.connect();it.format(msg)}
-                ""
-            } else requireNotNull(device).use {
-                it.connect()
-                val p=it.ndefMessage.records.first{r->r.tnf==NdefRecord.TNF_WELL_KNOWN && r.type.contentEquals(NdefRecord.RTD_TEXT)}.payload
-                check(p.size in 2..4096 && p[0].toInt()>=0)
-                val start=1+(p[0].toInt() and 63)
-                String(p,start,p.size-start,Charsets.UTF_8)
-            }
-        }
-        runOnUiThread {
-            if(tagJob!==job) return@runOnUiThread
-            stopNfc()
-            if(text.isEmpty()) tell(JSONObject().put("event","nfc").put("text",result.getOrNull()))
-            else reply(id,result.isSuccess)
-        }
-    }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
         super.onRequestPermissionsResult(code,permissions,results)
         if (code==CAMERA) camera?.let {
@@ -587,10 +534,6 @@ class MainActivity : Activity() {
                 } catch(_:Exception){closeSave();reply(id,false)}
             }
         }
-    }
-    override fun onPause(){
-        stopNfc()
-        super.onPause()
     }
     override fun onResume() {
         super.onResume()

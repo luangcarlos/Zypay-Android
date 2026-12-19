@@ -6,7 +6,7 @@ O APK usa uma atividade Kotlin e uma interface React no Android System WebView. 
 
 ## Uso
 
-O pacote de teste é `br.com.zypay.app.teste`. Use um Android 8 ou mais recente com o WebView atualizado, Web Crypto, Web Locks, IndexedDB e WebRTC. O Android pede confirmação para instalar o APK. A câmera e o NFC dependem do aparelho e das permissões. O sistema pode interromper a execução em segundo plano.
+O pacote de teste é `br.com.zypay.app.teste`. Use um Android 8 ou mais recente com o WebView atualizado, Web Crypto, Web Locks, IndexedDB e WebRTC. O Android pede confirmação para instalar o APK. A câmera depende do aparelho e da permissão. O sistema pode interromper a execução em segundo plano.
 
 O APK tem armazenamento separado do navegador. Antes de migrar, faça uma cópia cifrada e verifique a importação. Evite abrir simultaneamente a mesma identidade em dois dispositivos. Não desinstale o aplicativo para atualizar. Use o mesmo identificador, a mesma chave de assinatura Android e um código de versão crescente. A edição de teste não foi homologada para valores reais.
 

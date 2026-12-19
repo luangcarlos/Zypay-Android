@@ -67,7 +67,7 @@ class PolicyTest {
         assertFalse(Policy.isRelease("A".repeat(64)))
     }
 
-    @Test fun backupAndNfcLimits() {
+    @Test fun backupLimits() {
         assertEquals(64L, Policy.backupSize("64"))
         assertNull(Policy.backupSize("63"))
         assertNull(Policy.backupSize((65L * 1024 * 1024 + 1).toString()))
@@ -75,10 +75,6 @@ class PolicyTest {
         assertTrue(Policy.backupHeader("ZYPAY-BACKUP-2\nresto".toByteArray()))
         assertFalse(Policy.backupHeader("ZYPAY".toByteArray()))
         assertFalse(Policy.backupHeader("ZYPAY-BACKUP-1\nresto".toByteArray()))
-        assertTrue(Policy.nfcPayload("ZYPAY2abcdef"))
-        assertFalse(Policy.nfcPayload("ZYPAY2"))
-        assertFalse(Policy.nfcPayload("https://x.y/abcdef"))
-        assertFalse(Policy.nfcPayload("ZYPAY1" + "x".repeat(2048)))
     }
 
     @Test fun pdfRules() {
@@ -111,7 +107,7 @@ class PolicyTest {
         assertTrue(Policy.lockDue(10_000, 40_000))
         assertTrue(Policy.lockDue(50_000, 10_000)) // relógio voltou (reinício): bloqueia
         for (action in listOf("save", "scan", "write", "external", "unknown")) assertTrue(action, Policy.needsUnlocked(action))
-        for (action in listOf("capabilities", "cancelNfc", "chunk", "finish", "cancel", "seal", "open"))
+        for (action in listOf("capabilities", "chunk", "finish", "cancel", "seal", "open"))
             assertFalse(action, Policy.needsUnlocked(action))
     }
 

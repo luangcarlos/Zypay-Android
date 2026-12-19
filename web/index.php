@@ -14,7 +14,7 @@
 <!-- ===== 1. CABEÇALHO DO DOCUMENTO ===== -->
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; base-uri 'none'; object-src 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types default zypay-raw"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#4f0ec6"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="./manifest.webmanifest"><link rel="icon" href="./pwa/icon-192.png"><link rel="apple-touch-icon" href="./pwa/icon-180.png"><title>Zypay</title>
 <!-- ===== 2. FOLHA DE ESTILO E FILTRO DE DADOS (antes de qualquer outro script) ===== -->
-<link rel="stylesheet" href="./assets/css/app.css" integrity="sha256-4q1cK2b580bHuyoBo7OlH6BZwQ+m/Oamc3DI+AgW1xs=">
+<link rel="stylesheet" href="./assets/css/app.css" integrity="sha256-oBXbpFkBz/mRBxJFd1QzbT5Za4lzJtLyFgX6NL9OC80=">
 <script type="module" src="./pwa/filter.js"></script>
 </head><body>
 <!-- ===== 3. CORPO DA PÁGINA ===== -->
