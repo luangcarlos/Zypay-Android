@@ -58,13 +58,14 @@ try {
   const {release,assets}=JSON.parse(asset('zy-version.json'));
   for (const [name,expected] of Object.entries(assets)) {
     assert.match(name,/^[\w./-]+$/);
-    assert.ok(!name.includes('..') && (!name.endsWith('.php') || name==='index.php'));
+    assert.ok(!name.includes('..') && (!name.endsWith('.php') || name==='index.php' || name==='fraudes.php'));
     assert.equal(hash(asset(name)),expected,name);
   }
   for (const file of ['android.js','mobile.html','p2p/release.json','app.js']) assert.ok(assets[file]);
   assert.deepEqual(asset('p2p/release.json'),read('web/p2p/release.json'));
   assert.equal(await verifyRelease(asset('p2p/release.json'),asset),release);
   assert.ok(!asset('index.php').includes('<?'));
+  if (assets['fraudes.php']) assert.ok(!asset('fraudes.php').includes('<?'));
   copyFileSync(apk,releaseBuild?'Zypay-release.apk':'Zypay.apk');
   console.log('OK Android',release,'versão',meta.elements[0].versionName,'SHA256',hash(read(releaseBuild?'Zypay-release.apk':'Zypay.apk')));
 } finally {

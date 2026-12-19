@@ -4,6 +4,18 @@ const bytes=x=>utf8.encode(JSON.stringify(x));
 const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
 const b64=data=>btoa(String.fromCharCode(...new Uint8Array(data)));
 const un64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+// Filtro de entrada e saída (mesmas regras de pwa/filter.js, copiadas para o cliente seguir sem dependências):
+// bloqueia caracteres de controle, inversões bidirecionais, surrogates soltos e chaves de protótipo.
+const forbidden=/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\uFEFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+function filtered(value,depth=0) {
+  if (depth>32) throw Error('Dados bloqueados pelo filtro de segurança.');
+  if (typeof value==='string') {if (forbidden.test(value)) throw Error('Dados bloqueados pelo filtro de segurança.');}
+  else if (value && typeof value==='object') for (const k of Object.keys(value)) {
+    if (k==='__proto__'||k==='constructor'||k==='prototype'||forbidden.test(k)) throw Error('Dados bloqueados pelo filtro de segurança.');
+    filtered(value[k],depth+1);
+  }
+  return value;
+}
 const derive=(key,domain)=>crypto.subtle.digest('SHA-256',bytes(['Zypay/API/1',key,domain]));
 async function responseItem(r) {
   const reader=r.body?.getReader();
@@ -18,7 +30,7 @@ async function responseItem(r) {
       if (total>32768) throw Error('Servidor incompatível.');
       raw+=decoder.decode(value,{stream:true});
     }
-    const result=JSON.parse(raw+decoder.decode());
+    const result=filtered(JSON.parse(raw+decoder.decode()));
     if (result?.service!=='zy-api-1') throw Error('Servidor incompatível.');
     return result.item;
   } catch(e) {
@@ -42,7 +54,7 @@ export async function channel(host,secret) {
   const aad=(type,id,at)=>bytes(['zy-api-1',url,cap,type,id,at]);
   return {
     async pack(type,id,at,value) {
-      const iv=crypto.getRandomValues(new Uint8Array(12)),plain=bytes(value);
+      const iv=crypto.getRandomValues(new Uint8Array(12)),plain=bytes(filtered(value));
       try {
         if (plain.length>16000) throw Error('Resposta ou pedido muito grande.');
         const box=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad(type,id,at)},key,plain);
@@ -58,7 +70,7 @@ export async function channel(host,secret) {
         throw Error('Mensagem inválida ou expirada.');
       const plain=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:un64(iv),
         additionalData:aad(type,id,at)},key,un64(box)));
-      try {return JSON.parse(new TextDecoder().decode(plain));}
+      try {return filtered(JSON.parse(new TextDecoder().decode(plain)));}
       finally {plain.fill(0);}
     },
     async post(op,data={}) {

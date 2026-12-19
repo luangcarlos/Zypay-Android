@@ -37,6 +37,8 @@ export const canStop=o=>['payPix','zypay'].includes(o.kind) && o.sender && o.txs
   !o.txs[1]?.attempts && !o.txs[1]?.sent;
 export const cancelable=o=>!o.escrow && !o.done && !o.failed && !o.archived && pending(o) && !o.txs && !o.hashes && !o.credit &&
   !o.pixPaid && !o.paying && !o.payout && !o.readyPix && !o.queuedPix && !o.confirmed;
+export const manualClose=o=>!o.escrow && o.maker && o.kind==='payPix' && o.readyPix && !o.end && !o.done && !o.failed &&
+  (o.payout || o.paying) && now()-o.created>600000;
 export const frozen = 'Parte do seu saldo USDC está congelada nas suas ofertas do Mercado. Cancele a oferta ou transfira um valor menor.';
 export const pending = o => !o.done && !o.failed && (o.escrow || !old(o) || o.kind === 'receivePix' && o.ref);
 export function status(o) {
@@ -935,6 +937,18 @@ export class Engine {
       await this.saveReputation();
     }
   }
+  // Mediador do Pagar PIX (fluxo antigo): o USDC já chegou (conferido na Celo) e o PIX foi enviado, mas a
+  // instituição não confirma pela API. Depois de 10 min, o mediador confere o extrato e fecha a ordem neste
+  // aparelho. Nenhum valor se move: só o registro local é encerrado.
+  async closePaidOrder(o) {
+    check(manualClose(o),'Esta ordem não pode ser concluída manualmente.');
+    o.done=now();
+    o.closedLocally=true;
+    o.closedManually=true;
+    delete o.txs;
+    this.dropSigner(o);
+    await this.saveReputation();
+  }
   // Ordem sem nenhum valor movimentado (sem USDC enviado nem PIX confirmado): o usuário encerra.
   async cancelOrder(o) {
     check(cancelable(o),'Esta ordem já movimentou valores e não pode mais ser cancelada.');
@@ -1011,6 +1025,10 @@ export class Engine {
         delete o.authorize;
         this.checkPixReceipt(o,end);
         o.end = end;
+        await this.save();
+      } else if (info.seen && o.error!==info.seen) {
+        o.error=info.seen;
+        if (manualApproval(o,info,now()) !== !!o.authorize) o.authorize ? delete o.authorize : o.authorize = info.awaiting;
         await this.save();
       } else if (manualApproval(o,info,now()) !== !!o.authorize) {
         if (o.authorize) delete o.authorize;

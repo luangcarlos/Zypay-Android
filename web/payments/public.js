@@ -36,7 +36,9 @@ function render() {
   csp.content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
   doc.head.append(csp);
   const style=doc.createElement('style');
-  style.textContent=document.querySelector('style').textContent+'body{margin:0}';
+  // A folha da página (assets/css/fraudes.css) é copiada como texto para o quadro isolado.
+  const rules=[...document.styleSheets].flatMap(sheet=>{try {return [...sheet.cssRules].map(r=>r.cssText);} catch {return [];}});
+  style.textContent=rules.join('\n')+'body{margin:0}';
   doc.head.append(style);
   doc.body.append(fragment);
   const frame=$('cases');

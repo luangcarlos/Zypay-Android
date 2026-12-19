@@ -39,7 +39,8 @@ export async function verifyRelease(raw,load=read) {
     'payments/rules.js','payments/release.js','p2p/sessions.js','p2p/bootstrap.php','p2p/files.php']) check(peer(files[path]),invalid);
   const paths=Object.keys(files);
   check(paths.length<=128 && paths.every(p=>peer(files[p]) && /^(?:[\w-]+\/)*[\w.-]+\.(?:m?js|php|html|webmanifest|png)$/.test(p)),invalid);
-  const queue=paths.filter(p=>p==='index.php' || !p.endsWith('.php'));
+  // index.php e fraudes.php são páginas estáticas: os bytes servidos têm o hash assinado.
+  const queue=paths.filter(p=>p==='index.php' || p==='fraudes.php' || !p.endsWith('.php'));
   await Promise.all(Array.from({length:5},async()=>{
     while (queue.length) {
       const p=queue.shift();
@@ -49,7 +50,22 @@ export async function verifyRelease(raw,load=read) {
         await hash(await load(p+'.bin'))===files[p],invalid);
     }
   }));
+  // Estilos e imagens (assets/): o hash de cada um está em pwa/assets.js, que é assinado acima.
+  // Versões anteriores ignoram esta etapa; distribuições sem pwa/assets.js seguem válidas.
+  if (files['pwa/assets.js']) for (const [p,digest] of Object.entries(assetList(await load('pwa/assets.js')))) {
+    if (await hash(await load(p))===digest) continue;
+    check(p.endsWith('.png') && await hash(await load(p+'.bin'))===digest,invalid);
+  }
   return hash(raw);
+}
+// Lê o mapa de pwa/assets.js (gerado por tools/sign-release.mjs) sem executar o módulo.
+export function assetList(bytes) {
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  const list=JSON.parse(text.slice(text.indexOf('{'),text.lastIndexOf('}')+1));
+  const entries=Object.entries(list);
+  check(entries.length<=64 && entries.every(([p,d])=>/^assets\/(?:[\w-]+\/)*[\w.-]+\.(?:css|png)$/.test(p) &&
+    !p.includes('..') && /^[a-f0-9]{64}$/.test(d)),invalid);
+  return list;
 }
 let verification,started=0,pinned,history,rejected=false,interrupted=false;
 // Versões publicadas depois desta aba, assinadas e com esta versão no histórico.

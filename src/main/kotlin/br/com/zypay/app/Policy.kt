@@ -48,6 +48,7 @@ object Policy {
         "js", "mjs" -> "application/javascript"
         "json", "webmanifest" -> "application/json"
         "png" -> "image/png"
+        "css" -> "text/css"
         "wasm" -> "application/wasm"
         "php", "html" -> "text/html"
         "txt", "md", "LICENSE" -> "text/plain"

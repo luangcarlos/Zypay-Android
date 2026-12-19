@@ -142,6 +142,7 @@ class PolicyTest {
         assertEquals("text/html", Policy.mime("mobile.html"))
         assertEquals("text/plain", Policy.mime("licenses/react.txt"))
         assertEquals("application/octet-stream", Policy.mime("x.bin"))
+        assertEquals("text/css", Policy.mime("assets/css/app.css"))
     }
 
     @Test fun sessionFlag() {
